@@ -31,6 +31,7 @@ import {
 } from '../src/cdp/proxy.js';
 import {
   applyMainFrameNavigation,
+  bindRuntimeContextTracking,
   createAutoFollowController,
   isAllowedBridgeCall,
   parseMacEtimeToSeconds,
@@ -667,13 +668,17 @@ test('daemon dynamic translator: caches translations to disk and reuses cache wi
     assert.deepEqual(rejected.translations, {});
     assert.equal(isValidDynamicKey('Gemini 4 Neon'), false);
 
-    // Regression: placeholder redaction & strict restoration
+    // Regression: placeholder redaction & strict restoration (paths, backticks, URL, email, IPv4, single & double quotes)
     const rawRisk =
-      "The command runs `node bin/ag-zh.js` and writes files in ~/Library/LaunchAgents using 'install'.";
+      'The command runs `node bin/ag-zh.js` against https://internal.corp:8443/api?k=1 from 192.168.1.42:8080 for alice@corp.example.com in ~/Library/LaunchAgents using \'install\' and "force mode".';
     const { redacted, tokens } = redactSensitiveTokens(rawRisk);
     assert.ok(!redacted.includes('~/Library/LaunchAgents'));
     assert.ok(!redacted.includes('`node bin/ag-zh.js`'));
-    assert.ok(tokens.length >= 2);
+    assert.ok(!redacted.includes('https://internal.corp:8443/api?k=1'));
+    assert.ok(!redacted.includes('192.168.1.42:8080'));
+    assert.ok(!redacted.includes('alice@corp.example.com'));
+    assert.ok(!redacted.includes('"force mode"'));
+    assert.ok(tokens.length >= 6);
     assert.equal(restoreSensitiveTokens(redacted, tokens), rawRisk);
     // Corrupted placeholder must fail safely and return null instead of rendering broken tokens
     assert.equal(restoreSensitiveTokens('翻译后的文本漏掉了占位符', tokens), null);
@@ -844,6 +849,46 @@ test('cdp session lifecycle: navigation, execution context isolation, and hot-re
     false
   );
 
+  // Fail-closed when mainContextId is unknown (null) or executionContextId is missing
+  assert.equal(
+    isAllowedBridgeCall(
+      { ...session, mainContextId: null },
+      {
+        name: '__AG_ZH_BRIDGE__',
+        payload: JSON.stringify({ type: 'translate_dynamic', texts: [] }),
+        executionContextId: 7,
+      }
+    ),
+    false
+  );
+  assert.equal(
+    isAllowedBridgeCall(session, {
+      name: '__AG_ZH_BRIDGE__',
+      payload: JSON.stringify({ type: 'translate_dynamic', texts: [] }),
+    }),
+    false
+  );
+
+  // bindRuntimeContextTracking captures existing main context emitted during Runtime.enable and clears on navigation
+  const handlers = new Map();
+  const fakeClient = {
+    on(evt, fn) {
+      handlers.set(evt, fn);
+    },
+  };
+  const trackedSession = { mainFrameId: 'frame-main', mainContextId: null };
+  bindRuntimeContextTracking(fakeClient, trackedSession);
+  handlers.get('Runtime.executionContextCreated')({
+    context: { id: 5, auxData: { isDefault: true, frameId: 'frame-child' } },
+  });
+  assert.equal(trackedSession.mainContextId, null);
+  handlers.get('Runtime.executionContextCreated')({
+    context: { id: 12, auxData: { isDefault: true, frameId: 'frame-main' } },
+  });
+  assert.equal(trackedSession.mainContextId, 12);
+  handlers.get('Runtime.executionContextsCleared')({});
+  assert.equal(trackedSession.mainContextId, null);
+
   // Oversized payload (> 256 KB) is rejected
   assert.equal(
     isAllowedBridgeCall(session, {
@@ -980,6 +1025,20 @@ test('translator: no implicit cross-provider fallback and bounded semaphore queu
     assert.equal(rGoogleFallback.fetched, 1);
     assert.equal(rGoogleFallback.translations[sample], '该命令会安全修改工作区目录之外的文件。');
 
+    // Google timeout fails fast without waiting a second timeout on clients5.google.com
+    const timeoutHosts = [];
+    globalThis.fetch = async (url) => {
+      timeoutHosts.push(String(url));
+      throw new Error('Request aborted by timeout');
+    };
+    const rGoogleTimeout = await t.translateTexts(
+      ['Another distinct long sentence that triggers a timeout on primary endpoint.'],
+      { dynamicTranslate: { enabled: true, provider: 'google', proxy: 'none' } }
+    );
+    assert.deepEqual(rGoogleTimeout.translations, {});
+    assert.equal(timeoutHosts.length, 1);
+    assert.ok(timeoutHosts[0].includes('translate.googleapis.com'));
+
     // Semaphore rejects excess tasks once waiting queue reaches maxQueueSize
     const withPermit = createSemaphore(1, 2);
     let releaseFirst;
@@ -1000,9 +1059,10 @@ test('uploader: filters embedded sensitive entries before remote upload without 
     'Open Command Palette': '',
     'Inspect ~/Library/LaunchAgents/com.test.plist now': '',
     'Contact alice@example.com for token ghp_1234567890abcdef1234': '',
+    'Safe Key With Sensitive Value': 'Leak /Users/alice/.ssh/id_rsa',
   });
   assert.deepEqual(safe, { 'Open Command Palette': '' });
-  assert.equal(filteredCount, 2);
+  assert.equal(filteredCount, 3);
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-zh-sens-'));
   try {

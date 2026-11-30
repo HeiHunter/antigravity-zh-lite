@@ -11,7 +11,8 @@ export function filterRemoteSafeEntries(exact) {
   const safe = {};
   let filteredCount = 0;
   for (const [k, v] of Object.entries(exact || {})) {
-    if (REMOTE_SENSITIVE_KEY_RE.test(k)) {
+    const valStr = typeof v === 'string' ? v : '';
+    if (REMOTE_SENSITIVE_KEY_RE.test(k) || (valStr && REMOTE_SENSITIVE_KEY_RE.test(valStr))) {
       filteredCount++;
       continue;
     }

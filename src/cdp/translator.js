@@ -12,7 +12,7 @@ const LLM_SYSTEM_PROMPT =
   'You translate short English UI prompts, command approval titles, and security risk descriptions in an AI coding IDE into concise, natural Simplified Chinese. Preserve all placeholder tokens like AGPH0X, AGPH1X, CLI commands, file paths, flags, and technical terms (e.g., macOS, LaunchAgent, CDP, JSON, DOM, localStorage, MutationObserver) exactly as-is. Return ONLY a JSON object mapping each exact input string to its Chinese translation.';
 
 const SENSITIVE_TOKEN_RE =
-  /`[^`]{1,120}`|~\/[^\s,;)'"`]+|\/(?:Users|home|Applications|Library|etc|var|tmp|opt|usr)\/[^\s,;)'"`]+|[A-Za-z]:\\[^\s,;)'"`]+|\b[\w.-]+(?:\/[\w.-]+)+\b|'[^'\n]{3,80}'/g;
+  /`[^`]{1,120}`|https?:\/\/[^\s,;)'"`]+|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|~\/[^\s,;)'"`]+|\/(?:Users|home|Applications|Library|etc|var|tmp|opt|usr)\/[^\s,;)'"`]+|[A-Za-z]:\\[^\s,;)'"`]+|\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{1,5})?\b|\b[\w.-]+(?:\/[\w.-]+)+\b|'[^'\n]{3,80}'|"[^"\n]{3,80}"/g;
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEOUT_MS, proxy = '') {
   return await smartFetch(url, options, { timeoutMs, proxy });
@@ -163,13 +163,17 @@ async function translateViaGoogleChromeExt(text, timeoutMs, proxy) {
 
 /**
  * Translate via Google Translate only (same-vendor fallback from client=gtx to
- * Google's own dict-chrome-ex endpoint when client=gtx hits per-IP 429 burst limits).
+ * Google's own dict-chrome-ex endpoint on non-timeout errors such as HTTP 429/5xx
+ * or unexpected payload formats; timeout/abort errors fail fast without double waiting).
  * Never falls back to third-party services such as MyMemory.
  */
 async function translateViaGoogle(text, timeoutMs, proxy) {
   try {
     return await translateViaGoogleGtx(text, timeoutMs, proxy);
-  } catch {
+  } catch (err) {
+    if (err && /timeout|abort/i.test(String(err.message || ''))) {
+      throw err;
+    }
     return await translateViaGoogleChromeExt(text, timeoutMs, proxy);
   }
 }

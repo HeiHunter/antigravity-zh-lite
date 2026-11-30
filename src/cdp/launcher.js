@@ -28,19 +28,38 @@ const MAC_MAIN_BIN_RE = /\/Contents\/MacOS\/Antigravity(?:\s|$)/;
 /**
  * Validate whether an incoming CDP Runtime.bindingCalled event originates from
  * the top-level default execution context of a verified Antigravity UI page.
+ * Fail-closed when mainContextId is unknown (null) or executionContextId is missing.
  */
 export function isAllowedBridgeCall(session, params) {
   if (!session || !params) return false;
   if (params.name !== BRIDGE_BINDING_NAME || typeof params.payload !== 'string') return false;
   if (Buffer.byteLength(params.payload, 'utf8') > MAX_BRIDGE_PAYLOAD_BYTES) return false;
   if (
-    session.mainContextId !== null &&
-    typeof params.executionContextId === 'number' &&
+    session.mainContextId === null ||
+    typeof params.executionContextId !== 'number' ||
     params.executionContextId !== session.mainContextId
   ) {
     return false;
   }
   return isAntigravityUrl(session.url, session.title);
+}
+
+/**
+ * Bind Runtime execution context listeners BEFORE Runtime.enable is called,
+ * so Chromium's initial executionContextCreated events for already-open tabs are never missed.
+ */
+export function bindRuntimeContextTracking(client, session) {
+  client.on('Runtime.executionContextCreated', (params) => {
+    const ctx = params?.context;
+    if (!ctx || !ctx.auxData?.isDefault) return;
+    if (!session.mainFrameId || ctx.auxData.frameId === session.mainFrameId) {
+      session.mainContextId = ctx.id;
+    }
+  });
+
+  client.on('Runtime.executionContextsCleared', () => {
+    session.mainContextId = null;
+  });
 }
 
 /**
@@ -642,8 +661,6 @@ export async function runLauncher(options) {
     try {
       await client.connect();
       await client.send('Page.enable').catch(() => {});
-      await client.send('Runtime.enable').catch(() => {});
-      await client.send('Runtime.addBinding', { name: BRIDGE_BINDING_NAME }).catch(() => {});
 
       let mainFrameId = null;
       try {
@@ -663,17 +680,10 @@ export async function runLauncher(options) {
         newDocScriptId: null,
       };
 
-      client.on('Runtime.executionContextCreated', (params) => {
-        const ctx = params?.context;
-        if (!ctx || !ctx.auxData?.isDefault) return;
-        if (!session.mainFrameId || ctx.auxData.frameId === session.mainFrameId) {
-          session.mainContextId = ctx.id;
-        }
-      });
-
-      client.on('Runtime.executionContextsCleared', () => {
-        session.mainContextId = null;
-      });
+      // Register executionContext listeners BEFORE Runtime.enable so existing contexts are captured
+      bindRuntimeContextTracking(client, session);
+      await client.send('Runtime.enable').catch(() => {});
+      await client.send('Runtime.addBinding', { name: BRIDGE_BINDING_NAME }).catch(() => {});
 
       client.on('Runtime.bindingCalled', async (params) => {
         if (!isAllowedBridgeCall(session, params)) return;
