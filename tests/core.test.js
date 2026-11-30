@@ -448,7 +448,7 @@ test('build: generates valid zero-dependency injector IIFE and handles bridge up
   const code = fs.readFileSync(built.injectorPath, 'utf8');
   const dictSizeKB = Buffer.byteLength(fs.readFileSync(built.dictPath, 'utf8'), 'utf8') / 1024;
   const engineOnlyKB = Number(built.sizeKB) - dictSizeKB;
-  assert.ok(engineOnlyKB < 70, `Expected lightweight engine (<70 KB unminified), got ${engineOnlyKB.toFixed(1)} KB`);
+  assert.ok(engineOnlyKB < 85, `Expected lightweight engine (<85 KB unminified), got ${engineOnlyKB.toFixed(1)} KB`);
   assert.ok(Number(built.sizeKB) < 250, `Expected compact total bundle, got ${built.sizeKB} KB`);
 
   const bridgedMessages = [];

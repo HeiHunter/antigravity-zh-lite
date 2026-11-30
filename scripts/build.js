@@ -22,6 +22,7 @@ const CORE_MODULES = [
 
 function stripModuleSyntax(code) {
   return code
+    .replace(/\r\n/g, '\n')
     .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
     .replace(/^\s*export\s+(?=(?:async\s+)?(?:function|const|let|var|class)\b)/gm, '')
     .replace(/^\s*export\s*\{[\s\S]*?\};?\s*$/gm, '');
