@@ -4,6 +4,7 @@ import { createDomTranslator } from './walker.js';
 import { createThrottledObserver } from './observer.js';
 import { createCollector } from './collector.js';
 import { mountControlPill } from './ui.js';
+import { mountQuotaWidget } from './quota.js';
 
 const STORAGE_KEY = 'ag_zh_lite_state_v1';
 
@@ -60,7 +61,7 @@ function triggerFallbackDownload(jsonStr) {
   }
 }
 
-const ENGINE_VERSION = '1.1.0';
+const ENGINE_VERSION = '1.2.0';
 const UNINSTALLED_SESSION_KEY = '__ag_zh_uninstalled__';
 
 export function bootAntigravityZh(globalObj, initialDict) {
@@ -111,6 +112,7 @@ export function bootAntigravityZh(globalObj, initialDict) {
   let matcher = createMatcher(initialDict);
   let translator = null;
   let ui = null;
+  let quotaWidget = null;
 
   const dynamicQueue = createDynamicQueue({
     sendRequest(texts) {
@@ -166,6 +168,14 @@ export function bootAntigravityZh(globalObj, initialDict) {
     } else {
       ui.update();
     }
+    if (
+      !quotaWidget ||
+      (typeof document !== 'undefined' && !document.getElementById('ag-zh-quota-host'))
+    ) {
+      quotaWidget = mountQuotaWidget(api);
+    } else {
+      quotaWidget.update();
+    }
   }
 
   const api = {
@@ -173,12 +183,27 @@ export function bootAntigravityZh(globalObj, initialDict) {
     ensureMounted() {
       applyIfReady();
     },
+    __showToast(msg, duration) {
+      if (ui && typeof ui.showToast === 'function') ui.showToast(msg, duration);
+    },
+    syncQuota() {
+      return quotaWidget && typeof quotaWidget.syncNow === 'function'
+        ? quotaWidget.syncNow()
+        : Promise.resolve();
+    },
+    getQuotaSnapshot() {
+      return quotaWidget && typeof quotaWidget.getSnapshot === 'function'
+        ? quotaWidget.getSnapshot()
+        : null;
+    },
     destroy() {
       observer.stop();
       const root = getRoot();
       if (root) translator.restoreSubtree(root);
       if (ui && typeof ui.destroy === 'function') ui.destroy();
+      if (quotaWidget && typeof quotaWidget.destroy === 'function') quotaWidget.destroy();
       ui = null;
+      quotaWidget = null;
     },
     enable() {
       if (enabled) return true;
@@ -188,6 +213,7 @@ export function bootAntigravityZh(globalObj, initialDict) {
       const root = getRoot();
       if (root) observer.start(root);
       if (ui) ui.update();
+      if (quotaWidget) quotaWidget.update();
       return true;
     },
     disable() {
@@ -199,6 +225,7 @@ export function bootAntigravityZh(globalObj, initialDict) {
       const root = getRoot();
       if (root) translator.restoreSubtree(root);
       if (ui) ui.update();
+      if (quotaWidget) quotaWidget.update();
       return false;
     },
     toggle() {

@@ -16,6 +16,7 @@ const CORE_MODULES = [
   'observer.js',
   'collector.js',
   'ui.js',
+  'quota.js',
   'bootstrap.js',
 ];
 

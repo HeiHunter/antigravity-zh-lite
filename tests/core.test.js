@@ -9,6 +9,13 @@ import { createMatcher } from '../src/core/matcher.js';
 import { createDynamicQueue } from '../src/core/dynamic.js';
 import { createDomTranslator } from '../src/core/walker.js';
 import { createCollector } from '../src/core/collector.js';
+import {
+  detectQuotaGroupFromModel,
+  formatQuotaCountdown,
+  parseQuotaDurationMs,
+  parseQuotaSnapshotFromLines,
+  shortenQuotaPlan,
+} from '../src/core/quota.js';
 import { isAntigravityUiTarget, isChromiumCdpVersion } from '../src/cdp/client.js';
 import {
   filterRemoteSafeEntries,
@@ -440,7 +447,7 @@ test('build: generates valid zero-dependency injector IIFE and handles bridge up
   const code = fs.readFileSync(built.injectorPath, 'utf8');
   const dictSizeKB = Buffer.byteLength(fs.readFileSync(built.dictPath, 'utf8'), 'utf8') / 1024;
   const engineOnlyKB = Number(built.sizeKB) - dictSizeKB;
-  assert.ok(engineOnlyKB < 45, `Expected lightweight engine (<45 KB unminified), got ${engineOnlyKB.toFixed(1)} KB`);
+  assert.ok(engineOnlyKB < 70, `Expected lightweight engine (<70 KB unminified), got ${engineOnlyKB.toFixed(1)} KB`);
   assert.ok(Number(built.sizeKB) < 250, `Expected compact total bundle, got ${built.sizeKB} KB`);
 
   const bridgedMessages = [];
@@ -1205,4 +1212,66 @@ test('uninstall reload guard: post-uninstall session sentinel blocks preload re-
   reinstallSandbox.window = reinstallSandbox;
   vm.runInNewContext(code, reinstallSandbox);
   assert.ok(reinstallSandbox.__AG_ZH__);
+});
+
+test('quota parser: extracts plan, 5h/7d remaining percentages, countdowns in ZH and EN, and model group', () => {
+  const baseNow = 1700000000000;
+  assert.equal(parseQuotaDurationMs('3 days, 4 hours'), (3 * 24 + 4) * 3600000);
+  assert.equal(parseQuotaDurationMs('4 hours, 52 minutes'), (4 * 60 + 52) * 60000);
+  assert.equal(parseQuotaDurationMs('< 1 minute'), 60000);
+  assert.equal(parseQuotaDurationMs('invalid'), null);
+
+  const zhSnap = parseQuotaSnapshotFromLines(
+    [
+      '当前套餐： Google AI Pro',
+      'Gemini 模型',
+      '每周剩余配额',
+      '你已使用部分每周配额，将在 3 days, 4 hours 后完全刷新。',
+      '98%',
+      '5 小时剩余配额',
+      '你已使用部分 5 小时配额，将在 4 hours, 52 minutes 后完全刷新。',
+      '93%',
+      'Claude 与 GPT 模型',
+      '每周剩余配额',
+      '你已使用部分每周配额，将在 3 days, 4 hours 后完全刷新。',
+      '90%',
+      '5 小时剩余配额',
+      '100%',
+    ],
+    baseNow
+  );
+  assert.equal(zhSnap.plan, 'Google AI Pro');
+  assert.equal(zhSnap.groups.length, 2);
+  assert.equal(zhSnap.groups[0].id, 'gemini');
+  assert.equal(zhSnap.groups[0].fiveHour.remainingPct, 93);
+  assert.equal(zhSnap.groups[0].fiveHour.usedPct, 7);
+  assert.equal(zhSnap.groups[0].weekly.remainingPct, 98);
+  assert.equal(zhSnap.groups[1].id, 'claude_gpt');
+  assert.equal(zhSnap.groups[1].fiveHour.remainingPct, 100);
+  assert.equal(zhSnap.groups[1].weekly.remainingPct, 90);
+
+  const enSnap = parseQuotaSnapshotFromLines(
+    [
+      'Your plan: Google AI Ultra',
+      'Gemini Models',
+      'Weekly Limit Remaining',
+      'You have used some of your weekly limit, it will fully refresh in 2 days, 1 hour.',
+      '75%',
+      'Five Hour Limit Remaining',
+      'You have used some of your 5-hour limit, it will fully refresh in 45 minutes.',
+      '40%',
+    ],
+    baseNow
+  );
+  assert.equal(enSnap.plan, 'Google AI Ultra');
+  assert.equal(enSnap.groups[0].fiveHour.remainingPct, 40);
+  assert.equal(enSnap.groups[0].weekly.remainingPct, 75);
+
+  assert.equal(formatQuotaCountdown(zhSnap.groups[0].fiveHour.resetAt, baseNow, true), '4时52分');
+  assert.equal(formatQuotaCountdown(zhSnap.groups[0].weekly.resetAt, baseNow, true), '3天4时');
+  assert.equal(formatQuotaCountdown(baseNow - 1000, baseNow, true), '已刷新');
+  assert.equal(shortenQuotaPlan('Google AI Pro'), 'AI Pro');
+  assert.equal(detectQuotaGroupFromModel('Gemini 4 Neon 高'), 'gemini');
+  assert.equal(detectQuotaGroupFromModel('Claude Opus 5.5'), 'claude_gpt');
+  assert.equal(parseQuotaSnapshotFromLines(['unrelated text']), null);
 });
