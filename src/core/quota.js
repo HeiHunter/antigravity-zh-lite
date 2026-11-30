@@ -561,11 +561,11 @@ export function mountQuotaWidget(controller) {
       if (!force && key === lastRenderKey) return;
       lastRenderKey = key;
       const txt = syncing
-        ? isZh ? '正在同步额度…' : 'Syncing quota…'
-        : isZh ? '同步 5小时 / 7天额度' : 'Sync 5h / 7d quota';
+        ? isZh ? '正在打开模型设置…' : 'Opening Models…'
+        : isZh ? '打开模型设置以同步额度' : 'Open Models to sync quota';
       card.innerHTML = `<div class="empty" data-act="sync">
         <span>${txt}</span>
-        <button class="refresh ${syncing ? 'spin' : ''}" type="button" data-act="sync" title="${isZh ? '同步额度' : 'Sync quota'}">${SVG_REFRESH}</button>
+        <button class="refresh ${syncing ? 'spin' : ''}" type="button" data-act="sync" title="${isZh ? '打开「设置 → 模型」并刷新额度' : 'Open Settings → Models and refresh quota'}">${SVG_REFRESH}</button>
       </div>`;
       return;
     }
@@ -615,8 +615,8 @@ export function mountQuotaWidget(controller) {
     }
 
     const syncTip = isZh
-      ? '一键同步最新 5 小时与 7 天配额'
-      : 'Sync latest 5h & 7d quota';
+      ? '打开「设置 → 模型」并刷新最新配额'
+      : 'Open Settings → Models and refresh quota';
     const toggleTip = hasMultiple
       ? isZh ? '点击展开/收起全部模型组' : 'Toggle all model groups'
       : '';
@@ -679,56 +679,40 @@ export function mountQuotaWidget(controller) {
     syncing = true;
     render();
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitFor = async (finder, timeoutMs = 1500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline && !destroyed) {
+        const el = finder();
+        if (el) return el;
+        await wait(80);
+      }
+      return null;
+    };
+
     try {
       settingsBtn.click();
-      await wait(350);
 
-      const modelsTab = Array.from(document.querySelectorAll('button, [role="tab"], a')).find(
-        (b) => /^(模型|Models|模型与用量|Models & Usage)$/.test((b.textContent || '').trim())
+      const modelsTab = await waitFor(() =>
+        Array.from(document.querySelectorAll('button, [role="tab"], a')).find((b) =>
+          /^(模型|Models|模型与用量|Models & Usage)$/.test((b.textContent || '').trim())
+        )
       );
       if (modelsTab) {
         modelsTab.click();
-        await wait(350);
       }
 
-      const refreshBtn = Array.from(document.querySelectorAll('button')).find((b) => {
-        const hint = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '');
-        return /Refresh quota|刷新配额/.test(hint);
-      });
+      const refreshBtn = await waitFor(() =>
+        Array.from(document.querySelectorAll('button')).find((b) => {
+          const hint = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '');
+          const rc = b.getBoundingClientRect();
+          return /Refresh quota|刷新配额/.test(hint) && rc.width > 0 && rc.height > 0;
+        })
+      );
       if (refreshBtn) {
         refreshBtn.click();
-        await wait(450);
       }
-
-      let ok = false;
-      for (let i = 0; i < 8; i++) {
-        if (tryPassiveCapture()) {
-          ok = true;
-          break;
-        }
-        await wait(250);
-      }
-
-      // Close Settings modal cleanly to return user to their conversation
-      const closeBtn = Array.from(document.querySelectorAll('button')).find((b) => {
-        const hint = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '');
-        const rc = b.getBoundingClientRect();
-        return (
-          (/close|关闭/i.test(hint) ||
-            (rc.top < 100 && rc.right > window.innerWidth - 100 && b.querySelector('svg'))) &&
-          rc.width > 0
-        );
-      });
-      if (closeBtn) {
-        closeBtn.click();
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      }
-      await wait(150);
-
-      if (ok && controller && typeof controller.__showToast === 'function') {
-        controller.__showToast(isZhMode() ? '已同步最新 5 小时与 7 天配额' : 'Quota synced');
-      }
+      // Passive capture runs automatically while the Models view stays open;
+      // never force-close Settings so there is zero disruptive modal flash.
     } finally {
       syncing = false;
       reposition();
