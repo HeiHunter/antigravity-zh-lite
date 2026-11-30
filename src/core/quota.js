@@ -139,7 +139,7 @@ export function parseQuotaSnapshotFromLines(lines, now = Date.now()) {
 export function formatQuotaCountdown(resetAt, now = Date.now(), isZh = true) {
   if (typeof resetAt !== 'number' || !Number.isFinite(resetAt)) return '';
   const diff = resetAt - now;
-  if (diff <= 0) return isZh ? '已刷新' : 'Reset';
+  if (diff <= 0) return isZh ? '待刷新' : 'Due';
   const totalMin = Math.ceil(diff / 60000);
   const days = Math.floor(totalMin / 1440);
   const hours = Math.floor((totalMin % 1440) / 60);
@@ -147,6 +147,78 @@ export function formatQuotaCountdown(resetAt, now = Date.now(), isZh = true) {
   if (days > 0) return isZh ? `${days}天${hours}时` : `${days}d ${hours}h`;
   if (hours > 0) return isZh ? `${hours}时${mins}分` : `${hours}h ${mins}m`;
   return isZh ? `${Math.max(1, mins)}分` : `${Math.max(1, mins)}m`;
+}
+
+export function formatQuotaMetricTooltip(label, metric, now = Date.now(), isZh = true) {
+  const rem = metric.remainingPct;
+  const used = typeof metric.usedPct === 'number' ? metric.usedPct : 100 - rem;
+  if (typeof metric.resetAt === 'number' && Number.isFinite(metric.resetAt)) {
+    if (metric.resetAt <= now) {
+      return isZh
+        ? `${label}：上次快照已消耗 ${used}% · 剩余 ${rem}% · 重置时间已到，可点击刷新`
+        : `${label}: ${used}% used · ${rem}% left · reset time reached, click refresh`;
+    }
+    const cd = formatQuotaCountdown(metric.resetAt, now, isZh);
+    return isZh
+      ? `${label}：已消耗 ${used}% · 剩余 ${rem}% · ${cd}后刷新`
+      : `${label}: ${used}% used · ${rem}% left · resets in ${cd}`;
+  }
+  return isZh
+    ? `${label}：已消耗 ${used}% · 剩余 ${rem}%`
+    : `${label}: ${used}% used · ${rem}% left`;
+}
+
+/**
+ * Merge a freshly captured snapshot with the previous snapshot so that when Antigravity's
+ * coarse countdown text (e.g. "3 days, 4 hours") and remaining % haven't changed,
+ * resetAt does NOT drift forward on every passive capture.
+ */
+export function mergeQuotaSnapshots(prev, next) {
+  if (!next) return prev || null;
+  if (!prev || !Array.isArray(prev.groups)) return next;
+
+  const preserveMetric = (prevM, nextM) => {
+    if (!nextM) return null;
+    if (
+      prevM &&
+      prevM.remainingPct === nextM.remainingPct &&
+      prevM.resetRaw &&
+      prevM.resetRaw === nextM.resetRaw &&
+      typeof prevM.resetAt === 'number' &&
+      Number.isFinite(prevM.resetAt) &&
+      prevM.resetAt <= (nextM.resetAt ?? Infinity)
+    ) {
+      return { ...nextM, resetAt: prevM.resetAt };
+    }
+    return nextM;
+  };
+
+  return {
+    ...next,
+    groups: next.groups.map((ng) => {
+      const pg = prev.groups.find((g) => g.id === ng.id);
+      if (!pg) return ng;
+      return {
+        ...ng,
+        fiveHour: preserveMetric(pg.fiveHour, ng.fiveHour),
+        weekly: preserveMetric(pg.weekly, ng.weekly),
+      };
+    }),
+  };
+}
+
+export function getQuotaContentSignature(snap) {
+  if (!snap || !Array.isArray(snap.groups)) return '';
+  return (
+    `${snap.plan || ''}|` +
+    snap.groups
+      .map(
+        (g) =>
+          `${g.id}:${g.fiveHour?.remainingPct ?? ''}:${g.fiveHour?.resetRaw || ''}:` +
+          `${g.weekly?.remainingPct ?? ''}:${g.weekly?.resetRaw || ''}`
+      )
+      .join(';')
+  );
 }
 
 export function shortenQuotaPlan(plan) {
@@ -294,7 +366,7 @@ function setSilentSettingsMask(active) {
   const style = document.createElement('style');
   style.id = QUOTA_SILENT_STYLE_ID;
   style.textContent =
-    '.settings-modal-backdrop, .settings-modal-contain, .agy-dialog[role="dialog"] {' +
+    '.settings-modal-backdrop, .settings-modal-contain {' +
     'opacity: 0 !important; pointer-events: none !important; transition: none !important; animation: none !important;' +
     '}';
   (document.head || document.documentElement).appendChild(style);
@@ -587,13 +659,8 @@ export function mountQuotaWidget(controller) {
   function renderMetricRow(label, metric, isZh, now) {
     if (!metric || typeof metric.remainingPct !== 'number') return '';
     const rem = metric.remainingPct;
-    const used = typeof metric.usedPct === 'number' ? metric.usedPct : 100 - rem;
     const cd = formatQuotaCountdown(metric.resetAt, now, isZh);
-    const tip = escapeQuotaHtml(
-      isZh
-        ? `${label}：已消耗 ${used}% · 剩余 ${rem}%${cd ? ` · ${cd}后刷新` : ''}`
-        : `${label}: ${used}% used · ${rem}% left${cd ? ` · resets in ${cd}` : ''}`
-    );
+    const tip = escapeQuotaHtml(formatQuotaMetricTooltip(label, metric, now, isZh));
     const remLabel = isZh ? `剩 ${rem}%` : `${rem}%`;
     const cdHtml = cd ? `<span class="sep">·</span><span class="cd">${escapeQuotaHtml(cd)}</span>` : '';
     return `<div class="metric" title="${tip}">
@@ -691,7 +758,8 @@ export function mountQuotaWidget(controller) {
     </div>${bodyHtml}<div class="foot"><span>${escapeQuotaHtml(ageText)}</span>${footToggle}</div>`;
   }
 
-  function tryPassiveCapture(explicitRoot = null) {
+  function tryPassiveCapture(explicitRoot = null, { forceTimestamp = false } = {}) {
+    if (destroyed) return false;
     const modelsRoot = explicitRoot || findModelsQuotaRoot();
     if (!modelsRoot) return false;
     const rawText = modelsRoot.innerText || modelsRoot.textContent || '';
@@ -702,7 +770,14 @@ export function mountQuotaWidget(controller) {
       .filter(Boolean);
     const parsed = parseQuotaSnapshotFromLines(lines, Date.now());
     if (!parsed) return false;
-    snapshot = parsed;
+
+    const merged = mergeQuotaSnapshots(snapshot, parsed);
+    const unchanged =
+      snapshot && getQuotaContentSignature(snapshot) === getQuotaContentSignature(merged);
+    if (unchanged && !forceTimestamp) {
+      return true;
+    }
+    snapshot = merged;
     saveCachedQuota(snapshot);
     render(true);
     return true;
@@ -773,13 +848,54 @@ export function mountQuotaWidget(controller) {
     };
 
     let captured = false;
+    let refreshed = false;
+    let openedDialog = null;
+    let openedByThisSync = false;
+
+    const closeOwnedDialog = async () => {
+      if (!openedByThisSync) return;
+      openedByThisSync = false;
+      // If we already bound the exact dialog instance we opened and it's already gone, do NOT touch any newer dialog
+      if (openedDialog && !openedDialog.isConnected) return;
+      const dialogEl =
+        openedDialog ||
+        document.querySelector('.settings-modal-contain, .settings-modal-backdrop [role="dialog"]');
+      if (!dialogEl) return;
+      const closeInDialog = Array.from(dialogEl.querySelectorAll('button')).find((b) => {
+        const hint =
+          (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '');
+        const rc = b.getBoundingClientRect();
+        const drc = dialogEl.getBoundingClientRect();
+        return (
+          (/close|关闭/i.test(hint) ||
+            (rc.top < drc.top + 80 && rc.right > drc.right - 80 && b.querySelector('svg'))) &&
+          rc.width > 0
+        );
+      });
+      if (closeInDialog) {
+        closeInDialog.click();
+      }
+      await wait(60);
+      if (dialogEl.isConnected && document.querySelector('.settings-modal-backdrop')) {
+        dialogEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await wait(80);
+      }
+    };
+
     setSilentSettingsMask(true);
     try {
       settingsBtn.click();
+      openedByThisSync = true;
 
       const dialog = await waitFor(() =>
         document.querySelector('.settings-modal-contain, .settings-modal-backdrop [role="dialog"]')
       );
+      openedDialog = dialog;
+      if (destroyed) {
+        await closeOwnedDialog();
+        return false;
+      }
       const scope = dialog || document;
 
       const modelsTab = await waitFor(() =>
@@ -787,6 +903,10 @@ export function mountQuotaWidget(controller) {
           /^(模型|Models|模型与用量|Models & Usage)$/.test((b.textContent || '').trim())
         )
       );
+      if (destroyed) {
+        await closeOwnedDialog();
+        return false;
+      }
       if (modelsTab) {
         modelsTab.click();
       }
@@ -798,25 +918,22 @@ export function mountQuotaWidget(controller) {
           return /Refresh quota|刷新配额/.test(hint) && rc.width > 0 && rc.height > 0;
         })
       );
+      if (destroyed) {
+        await closeOwnedDialog();
+        return false;
+      }
 
       if (refreshBtn) {
-        const prevSig = snapshot
-          ? JSON.stringify(
-              snapshot.groups.map((g) => [g.fiveHour?.remainingPct, g.weekly?.remainingPct])
-            )
-          : '';
+        const prevSig = getQuotaContentSignature(snapshot);
         refreshBtn.click();
+        refreshed = true;
         const refreshClickedAt = Date.now();
         await wait(350);
         const deadline = Date.now() + 2000;
         while (Date.now() < deadline && !destroyed) {
-          if (tryPassiveCapture(dialog)) {
+          if (tryPassiveCapture(dialog, { forceTimestamp: true })) {
             captured = true;
-            const nextSig = snapshot
-              ? JSON.stringify(
-                  snapshot.groups.map((g) => [g.fiveHour?.remainingPct, g.weekly?.remainingPct])
-                )
-              : '';
+            const nextSig = getQuotaContentSignature(snapshot);
             if (nextSig !== prevSig && prevSig) break;
             if (!refreshBtn.disabled && Date.now() - refreshClickedAt >= 750) break;
           }
@@ -824,45 +941,33 @@ export function mountQuotaWidget(controller) {
         }
       } else {
         await wait(300);
-        captured = tryPassiveCapture(dialog);
+        if (!destroyed) {
+          captured = tryPassiveCapture(dialog, { forceTimestamp: false });
+        }
       }
 
-      // Immediately close Settings modal (scoped strictly inside the Settings dialog!)
-      const closeInDialog = dialog
-        ? Array.from(dialog.querySelectorAll('button')).find((b) => {
-            const hint =
-              (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '');
-            const rc = b.getBoundingClientRect();
-            const drc = dialog.getBoundingClientRect();
-            return (
-              (/close|关闭/i.test(hint) ||
-                (rc.top < drc.top + 80 && rc.right > drc.right - 80 && b.querySelector('svg'))) &&
-              rc.width > 0
-            );
-          })
-        : null;
-      if (closeInDialog) {
-        closeInDialog.click();
+      if (destroyed) {
+        await closeOwnedDialog();
+        return false;
       }
-      await wait(60);
-      if (document.querySelector('.settings-modal-backdrop')) {
-        const escTarget = dialog || document;
-        escTarget.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        await wait(80);
-      }
+
+      // Immediately close ONLY the Settings dialog opened by this sync
+      await closeOwnedDialog();
+      if (destroyed) return false;
 
       lastSyncAt = Date.now();
-      if (!isAuto && captured && controller && typeof controller.__showToast === 'function') {
+      if (!isAuto && refreshed && captured && controller && typeof controller.__showToast === 'function') {
         controller.__showToast(isZhMode() ? '已同步当前限额' : 'Quota synced');
       }
-      return captured;
+      return refreshed && captured;
     } finally {
       setSilentSettingsMask(false);
       syncing = false;
-      restorePreviousFocus(prevFocus);
-      reposition();
-      render(true);
+      if (!destroyed) {
+        restorePreviousFocus(prevFocus);
+        reposition();
+        render(true);
+      }
     }
   }
 
@@ -934,7 +1039,11 @@ export function mountQuotaWidget(controller) {
       clearInterval(layoutTimer);
       window.removeEventListener('resize', onResize);
       document.removeEventListener('keydown', onUserKey, true);
-      setSilentSettingsMask(false);
+      if (!syncing) {
+        setSilentSettingsMask(false);
+      } else {
+        setTimeout(() => setSilentSettingsMask(false), 300);
+      }
       host.remove();
     },
   };

@@ -12,6 +12,8 @@ import { createCollector } from '../src/core/collector.js';
 import {
   detectQuotaGroupFromModel,
   formatQuotaCountdown,
+  formatQuotaMetricTooltip,
+  mergeQuotaSnapshots,
   parseQuotaDurationMs,
   parseQuotaSnapshotFromLines,
   shortenQuotaPlan,
@@ -1273,8 +1275,57 @@ test('quota parser: extracts plan, 5h/7d remaining percentages, countdowns in ZH
 
   assert.equal(formatQuotaCountdown(zhSnap.groups[0].fiveHour.resetAt, baseNow, true), '4时52分');
   assert.equal(formatQuotaCountdown(zhSnap.groups[0].weekly.resetAt, baseNow, true), '3天4时');
-  assert.equal(formatQuotaCountdown(baseNow - 1000, baseNow, true), '已刷新');
+  assert.equal(formatQuotaCountdown(baseNow - 1000, baseNow, true), '待刷新');
+  assert.equal(formatQuotaCountdown(baseNow - 1000, baseNow, false), 'Due');
   assert.equal(shortenQuotaPlan('Google AI Pro'), 'AI Pro');
+
+  // Expired metric tooltip avoids "已刷新后刷新" / "resets in Reset" phrasing errors
+  const expiredMetric = { remainingPct: 0, usedPct: 100, resetAt: baseNow - 5000 };
+  const expiredZhTip = formatQuotaMetricTooltip('5小时限额', expiredMetric, baseNow, true);
+  const expiredEnTip = formatQuotaMetricTooltip('5-hour limit', expiredMetric, baseNow, false);
+  assert.ok(!expiredZhTip.includes('已刷新后刷新') && expiredZhTip.includes('重置时间已到'));
+  assert.ok(!expiredEnTip.includes('resets in Reset') && expiredEnTip.includes('reset time reached'));
+  assert.ok(
+    formatQuotaMetricTooltip('5小时限额', zhSnap.groups[0].fiveHour, baseNow, true).includes('4时52分后刷新')
+  );
+
+  // mergeQuotaSnapshots prevents resetAt forward drift when coarse text hasn't changed,
+  // but recalibrates immediately when countdown text or percentage actually changes
+  const laterNow = baseNow + 10 * 60000;
+  const sameTextLater = parseQuotaSnapshotFromLines(
+    [
+      '当前套餐： Google AI Pro',
+      'Gemini 模型',
+      '每周剩余配额',
+      '你已使用部分每周配额，将在 3 days, 4 hours 后完全刷新。',
+      '98%',
+      '5 小时剩余配额',
+      '你已使用部分 5 小时配额，将在 4 hours, 52 minutes 后完全刷新。',
+      '93%',
+    ],
+    laterNow
+  );
+  const mergedSame = mergeQuotaSnapshots(zhSnap, sameTextLater);
+  assert.equal(mergedSame.groups[0].weekly.resetAt, zhSnap.groups[0].weekly.resetAt);
+  assert.equal(mergedSame.groups[0].fiveHour.resetAt, zhSnap.groups[0].fiveHour.resetAt);
+
+  const changedLater = parseQuotaSnapshotFromLines(
+    [
+      '当前套餐： Google AI Pro',
+      'Gemini 模型',
+      '5 小时剩余配额',
+      '你已使用部分 5 小时配额，将在 4 hours, 42 minutes 后完全刷新。',
+      '91%',
+    ],
+    laterNow
+  );
+  const mergedChanged = mergeQuotaSnapshots(zhSnap, changedLater);
+  assert.equal(mergedChanged.groups[0].fiveHour.remainingPct, 91);
+  assert.equal(mergedChanged.groups[0].fiveHour.resetAt, changedLater.groups[0].fiveHour.resetAt);
+
+  // Silent mask must NOT contain broad .agy-dialog[role="dialog"] selector
+  const quotaSrc = fs.readFileSync(new URL('../src/core/quota.js', import.meta.url), 'utf8');
+  assert.ok(!quotaSrc.includes('.agy-dialog[role="dialog"]'));
   assert.equal(detectQuotaGroupFromModel('Gemini 4 Neon 高'), 'gemini');
   assert.equal(detectQuotaGroupFromModel('Claude Opus 5.5'), 'claude_gpt');
   assert.equal(parseQuotaSnapshotFromLines(['unrelated text']), null);
