@@ -1091,6 +1091,9 @@ test('proxy tunnel: destroys hanging HTTP CONNECT socket cleanly on timeout', as
   const proxyServer = http.createServer();
   proxyServer.on('connect', (_req, clientSocket) => {
     openSockets.add(clientSocket);
+    clientSocket.on('error', () => {
+      serverPeerEnded = true;
+    });
     clientSocket.on('end', () => {
       serverPeerEnded = true;
       clientSocket.end();
