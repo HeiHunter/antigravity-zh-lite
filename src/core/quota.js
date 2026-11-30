@@ -673,8 +673,8 @@ export function mountQuotaWidget(controller) {
     }
 
     const syncTip = isZh
-      ? '静默刷新最新 5 小时与 7 天配额（回复完成后也会自动同步）'
-      : 'Silently refresh 5h & 7d quota (also auto-syncs after replies)';
+      ? '刷新当前限额（回复完成后自动同步）'
+      : 'Refresh current quota (auto-syncs after replies)';
     const toggleTip = hasMultiple
       ? isZh ? '点击展开/收起全部模型组' : 'Toggle all model groups'
       : '';
@@ -854,7 +854,7 @@ export function mountQuotaWidget(controller) {
 
       lastSyncAt = Date.now();
       if (!isAuto && captured && controller && typeof controller.__showToast === 'function') {
-        controller.__showToast(isZhMode() ? '已静默同步最新 5 小时与 7 天配额' : 'Quota refreshed');
+        controller.__showToast(isZhMode() ? '已同步当前限额' : 'Quota synced');
       }
       return captured;
     } finally {
