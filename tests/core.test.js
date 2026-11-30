@@ -15,6 +15,7 @@ import {
   parseQuotaDurationMs,
   parseQuotaSnapshotFromLines,
   shortenQuotaPlan,
+  shouldTriggerAutoQuotaSync,
 } from '../src/core/quota.js';
 import { isAntigravityUiTarget, isChromiumCdpVersion } from '../src/cdp/client.js';
 import {
@@ -1274,4 +1275,46 @@ test('quota parser: extracts plan, 5h/7d remaining percentages, countdowns in ZH
   assert.equal(detectQuotaGroupFromModel('Gemini 4 Neon 高'), 'gemini');
   assert.equal(detectQuotaGroupFromModel('Claude Opus 5.5'), 'claude_gpt');
   assert.equal(parseQuotaSnapshotFromLines(['unrelated text']), null);
+
+  // Auto-sync guards: skip during cooldown, active typing, open dialogs, or concurrent sync
+  assert.equal(
+    shouldTriggerAutoQuotaSync({
+      now: 100000,
+      lastSyncAt: 0,
+      lastUserKeyAt: 0,
+      hasOpenDialog: false,
+      isSyncing: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldTriggerAutoQuotaSync({
+      now: 100000,
+      lastSyncAt: 85000,
+      lastUserKeyAt: 0,
+      hasOpenDialog: false,
+      isSyncing: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldTriggerAutoQuotaSync({
+      now: 100000,
+      lastSyncAt: 0,
+      lastUserKeyAt: 99000,
+      hasOpenDialog: false,
+      isSyncing: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldTriggerAutoQuotaSync({
+      now: 100000,
+      lastSyncAt: 0,
+      lastUserKeyAt: 0,
+      hasOpenDialog: true,
+      isSyncing: false,
+    }),
+    false
+  );
 });

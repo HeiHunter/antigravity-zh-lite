@@ -1,5 +1,26 @@
 const QUOTA_STORAGE_KEY = 'ag_zh_lite_quota_v1';
 const QUOTA_HOST_ID = 'ag-zh-quota-host';
+const QUOTA_SILENT_STYLE_ID = 'ag-zh-silent-quota-sync';
+const QUOTA_AUTO_SYNC_COOLDOWN_MS = 30000;
+const QUOTA_USER_IDLE_GUARD_MS = 2500;
+
+/**
+ * Pure guard deciding whether an automatic post-reply silent quota sync is safe to run.
+ */
+export function shouldTriggerAutoQuotaSync({
+  now,
+  lastSyncAt,
+  lastUserKeyAt,
+  hasOpenDialog,
+  isSyncing,
+  cooldownMs = QUOTA_AUTO_SYNC_COOLDOWN_MS,
+  userIdleMs = QUOTA_USER_IDLE_GUARD_MS,
+}) {
+  if (isSyncing || hasOpenDialog) return false;
+  if (lastSyncAt > 0 && now - lastSyncAt < cooldownMs) return false;
+  if (lastUserKeyAt > 0 && now - lastUserKeyAt < userIdleMs) return false;
+  return true;
+}
 
 /**
  * Parse human-readable quota refresh countdown strings (EN or ZH) into milliseconds.
@@ -240,6 +261,43 @@ function findModelsQuotaRoot() {
     }
   }
   return null;
+}
+
+function isAgentCurrentlyRunning() {
+  if (typeof document === 'undefined') return false;
+  const cancelBtn = document.querySelector(
+    'button[aria-label="取消 (⌃C)"], button[aria-label="Cancel (⌃C)"]'
+  );
+  if (!cancelBtn) return false;
+  const rc = cancelBtn.getBoundingClientRect();
+  return rc.width > 0 && rc.height > 0;
+}
+
+function hasAnyOpenModal() {
+  if (typeof document === 'undefined') return false;
+  const el = document.querySelector(
+    '.settings-modal-backdrop, [role="dialog"], [role="alertdialog"]'
+  );
+  if (!el) return false;
+  const rc = el.getBoundingClientRect();
+  return rc.width > 0 && rc.height > 0;
+}
+
+function setSilentSettingsMask(active) {
+  if (typeof document === 'undefined') return;
+  const existing = document.getElementById(QUOTA_SILENT_STYLE_ID);
+  if (!active) {
+    if (existing) existing.remove();
+    return;
+  }
+  if (existing) return;
+  const style = document.createElement('style');
+  style.id = QUOTA_SILENT_STYLE_ID;
+  style.textContent =
+    '.settings-modal-backdrop, .settings-modal-contain, .agy-dialog[role="dialog"] {' +
+    'opacity: 0 !important; pointer-events: none !important; transition: none !important; animation: none !important;' +
+    '}';
+  (document.head || document.documentElement).appendChild(style);
 }
 
 function detectCurrentComposerGroup() {
@@ -561,11 +619,11 @@ export function mountQuotaWidget(controller) {
       if (!force && key === lastRenderKey) return;
       lastRenderKey = key;
       const txt = syncing
-        ? isZh ? '正在打开模型设置…' : 'Opening Models…'
-        : isZh ? '打开模型设置以同步额度' : 'Open Models to sync quota';
+        ? isZh ? '正在静默同步额度…' : 'Syncing quota…'
+        : isZh ? '点击同步 5小时 / 7天额度' : 'Sync 5h / 7d quota';
       card.innerHTML = `<div class="empty" data-act="sync">
         <span>${txt}</span>
-        <button class="refresh ${syncing ? 'spin' : ''}" type="button" data-act="sync" title="${isZh ? '打开「设置 → 模型」并刷新额度' : 'Open Settings → Models and refresh quota'}">${SVG_REFRESH}</button>
+        <button class="refresh ${syncing ? 'spin' : ''}" type="button" data-act="sync" title="${isZh ? '静默刷新最新配额' : 'Refresh quota'}">${SVG_REFRESH}</button>
       </div>`;
       return;
     }
@@ -615,8 +673,8 @@ export function mountQuotaWidget(controller) {
     }
 
     const syncTip = isZh
-      ? '打开「设置 → 模型」并刷新最新配额'
-      : 'Open Settings → Models and refresh quota';
+      ? '静默刷新最新 5 小时与 7 天配额（回复完成后也会自动同步）'
+      : 'Silently refresh 5h & 7d quota (also auto-syncs after replies)';
     const toggleTip = hasMultiple
       ? isZh ? '点击展开/收起全部模型组' : 'Toggle all model groups'
       : '';
@@ -652,7 +710,9 @@ export function mountQuotaWidget(controller) {
 
   function reposition() {
     if (destroyed) return;
-    // Hide while Settings -> Models overlay is open so card never overlaps the modal
+    // During our own silent sync, keep the bottom-left card visible with spinning indicator
+    if (syncing) return;
+    // Hide while user manually opened Settings -> Models overlay so card never overlaps the modal
     if (findModelsQuotaRoot()) {
       host.style.display = 'none';
       tryPassiveCapture();
@@ -671,24 +731,49 @@ export function mountQuotaWidget(controller) {
     host.style.display = 'block';
   }
 
-  async function syncNow() {
-    if (syncing || destroyed) return;
-    const settingsBtn = findSidebarSettingsButton();
-    if (!settingsBtn) return;
+  let lastSyncAt = 0;
+  let lastUserKeyAt = 0;
+  let wasRunning = false;
+  let postReplyTimer = null;
 
+  function restorePreviousFocus(prevFocus) {
+    try {
+      if (
+        prevFocus &&
+        prevFocus !== document.body &&
+        prevFocus.isConnected &&
+        typeof prevFocus.focus === 'function'
+      ) {
+        prevFocus.focus({ preventScroll: true });
+      }
+    } catch {
+      // ignore focus errors
+    }
+  }
+
+  async function syncNow({ isAuto = false } = {}) {
+    if (syncing || destroyed) return false;
+    if (hasAnyOpenModal()) return false;
+    const settingsBtn = findSidebarSettingsButton();
+    if (!settingsBtn) return false;
+
+    const prevFocus = document.activeElement;
     syncing = true;
-    render();
+    render(true);
+
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const waitFor = async (finder, timeoutMs = 1500) => {
+    const waitFor = async (finder, timeoutMs = 1600) => {
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline && !destroyed) {
         const el = finder();
         if (el) return el;
-        await wait(80);
+        await wait(30);
       }
       return null;
     };
 
+    let captured = false;
+    setSilentSettingsMask(true);
     try {
       settingsBtn.click();
 
@@ -708,16 +793,74 @@ export function mountQuotaWidget(controller) {
           return /Refresh quota|刷新配额/.test(hint) && rc.width > 0 && rc.height > 0;
         })
       );
+
       if (refreshBtn) {
+        const prevSig = snapshot ? JSON.stringify(snapshot.groups.map((g) => [g.fiveHour?.remainingPct, g.weekly?.remainingPct])) : '';
         refreshBtn.click();
+        // Wait briefly for refreshed values to settle (up to ~1.4s max, exits immediately if numbers changed)
+        await wait(320);
+        const deadline = Date.now() + 1200;
+        while (Date.now() < deadline && !destroyed) {
+          if (tryPassiveCapture()) {
+            captured = true;
+            const nextSig = snapshot ? JSON.stringify(snapshot.groups.map((g) => [g.fiveHour?.remainingPct, g.weekly?.remainingPct])) : '';
+            if (nextSig !== prevSig && prevSig) break;
+            if (!refreshBtn.disabled && Date.now() > deadline - 550) break;
+          }
+          await wait(90);
+        }
+      } else {
+        await wait(250);
+        captured = tryPassiveCapture();
       }
-      // Passive capture runs automatically while the Models view stays open;
-      // never force-close Settings so there is zero disruptive modal flash.
+
+      // Immediately close Settings modal right after capturing
+      const closeBtn = Array.from(document.querySelectorAll('button')).find((b) => {
+        const hint = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '');
+        const rc = b.getBoundingClientRect();
+        return (
+          (/close|关闭/i.test(hint) ||
+            (rc.top < 100 && rc.right > window.innerWidth - 100 && b.querySelector('svg'))) &&
+          rc.width > 0
+        );
+      });
+      if (closeBtn) {
+        closeBtn.click();
+      } else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      }
+      await wait(60);
+
+      lastSyncAt = Date.now();
+      if (!isAuto && captured && controller && typeof controller.__showToast === 'function') {
+        controller.__showToast(isZhMode() ? '已静默同步最新 5 小时与 7 天配额' : 'Quota refreshed');
+      }
+      return captured;
     } finally {
+      setSilentSettingsMask(false);
       syncing = false;
+      restorePreviousFocus(prevFocus);
       reposition();
-      render();
+      render(true);
     }
+  }
+
+  function schedulePostReplySync() {
+    if (postReplyTimer) clearTimeout(postReplyTimer);
+    postReplyTimer = setTimeout(() => {
+      postReplyTimer = null;
+      if (destroyed || isAgentCurrentlyRunning()) return;
+      const ok = shouldTriggerAutoQuotaSync({
+        now: Date.now(),
+        lastSyncAt,
+        lastUserKeyAt,
+        hasOpenDialog: hasAnyOpenModal(),
+        isSyncing: syncing,
+      });
+      if (ok) {
+        syncNow({ isAuto: true });
+      }
+    }, 1200);
   }
 
   card.addEventListener('click', (e) => {
@@ -726,22 +869,32 @@ export function mountQuotaWidget(controller) {
     const act = target.getAttribute('data-act');
     if (act === 'sync') {
       e.stopPropagation();
-      syncNow();
+      syncNow({ isAuto: false });
     } else if (act === 'toggle') {
       if (snapshot && snapshot.groups && snapshot.groups.length > 1) {
         expanded = !expanded;
         if (!expanded) manualGroupId = null;
-        render();
+        render(true);
       }
     }
   });
 
   const onResize = () => reposition();
+  const onUserKey = () => {
+    lastUserKeyAt = Date.now();
+  };
   window.addEventListener('resize', onResize, { passive: true });
+  document.addEventListener('keydown', onUserKey, true);
+
   const layoutTimer = setInterval(() => {
+    const runningNow = isAgentCurrentlyRunning();
+    if (wasRunning && !runningNow) {
+      schedulePostReplySync();
+    }
+    wasRunning = runningNow;
     reposition();
     if (snapshot) render();
-  }, 1500);
+  }, 1000);
 
   document.documentElement.appendChild(host);
   reposition();
@@ -750,14 +903,17 @@ export function mountQuotaWidget(controller) {
   return {
     update() {
       reposition();
-      render();
+      render(true);
     },
     syncNow,
     getSnapshot: () => snapshot,
     destroy() {
       destroyed = true;
+      if (postReplyTimer) clearTimeout(postReplyTimer);
       clearInterval(layoutTimer);
       window.removeEventListener('resize', onResize);
+      document.removeEventListener('keydown', onUserKey, true);
+      setSilentSettingsMask(false);
       host.remove();
     },
   };
