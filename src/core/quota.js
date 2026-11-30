@@ -176,10 +176,27 @@ function escapeQuotaHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-function quotaBarColor(remainingPct) {
-  if (remainingPct <= 20) return '#ef4444';
-  if (remainingPct < 50) return '#f59e0b';
-  return '#22c55e';
+function quotaBarGradient(remainingPct) {
+  if (remainingPct <= 20) return 'linear-gradient(90deg, #dc2626, #f87171)';
+  if (remainingPct < 50) return 'linear-gradient(90deg, #d97706, #fbbf24)';
+  return 'linear-gradient(90deg, #10b981, #34d399)';
+}
+
+function quotaStatusColor(remainingPct) {
+  if (remainingPct <= 20) return '#f87171';
+  if (remainingPct < 50) return '#fbbf24';
+  return '#34d399';
+}
+
+function formatSyncAge(capturedAt, now, isZh) {
+  if (typeof capturedAt !== 'number' || !Number.isFinite(capturedAt)) return '';
+  const mins = Math.floor(Math.max(0, now - capturedAt) / 60000);
+  if (mins < 1) return isZh ? '刚刚同步' : 'Synced just now';
+  if (mins < 60) return isZh ? `${mins}分钟前同步` : `Synced ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return isZh ? `${hrs}小时前同步` : `Synced ${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return isZh ? `${days}天前同步` : `Synced ${days}d ago`;
 }
 
 function isLightBackground() {
@@ -256,140 +273,230 @@ export function mountQuotaWidget(controller) {
   const shadow = host.attachShadow({ mode: 'open' });
   shadow.innerHTML = `
     <style>
+      :host {
+        all: initial;
+      }
       .card {
         box-sizing: border-box;
         width: 100%;
-        padding: 7px 9px;
-        border-radius: 9px;
-        border: 1px solid rgba(255, 255, 255, 0.09);
-        background: rgba(255, 255, 255, 0.035);
+        padding: 9px 11px 8px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: rgba(255, 255, 255, 0.032);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
         color: #e4e4e7;
-        font: 400 11px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+        font: 400 11px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
         user-select: none;
-        transition: background 0.15s ease, border-color 0.15s ease;
+        transition: background 0.16s ease, border-color 0.16s ease;
       }
       .card:hover {
-        background: rgba(255, 255, 255, 0.06);
-        border-color: rgba(255, 255, 255, 0.15);
+        background: rgba(255, 255, 255, 0.052);
+        border-color: rgba(255, 255, 255, 0.13);
       }
       .card.light {
-        border-color: rgba(0, 0, 0, 0.09);
-        background: rgba(0, 0, 0, 0.03);
+        border-color: rgba(0, 0, 0, 0.085);
+        background: rgba(0, 0, 0, 0.028);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
         color: #27272a;
       }
       .card.light:hover {
-        background: rgba(0, 0, 0, 0.055);
+        background: rgba(0, 0, 0, 0.048);
+        border-color: rgba(0, 0, 0, 0.14);
       }
       .hdr {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 4px;
-        margin-bottom: 5px;
+        gap: 6px;
+        margin-bottom: 8px;
       }
       .hdr-left {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
+        gap: 6px;
         min-width: 0;
         cursor: pointer;
+        padding: 1px 2px;
+        margin: -1px -2px;
+        border-radius: 5px;
+      }
+      .hdr-left:hover .grp {
+        opacity: 1;
       }
       .plan {
-        padding: 1px 5px;
-        border-radius: 4px;
-        background: rgba(59, 130, 246, 0.16);
-        color: #93c5fd;
-        font-size: 10px;
+        padding: 1.5px 5.5px;
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.075);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        color: #d4d4d8;
+        font-size: 9.5px;
         font-weight: 600;
+        letter-spacing: 0.2px;
         white-space: nowrap;
       }
       .card.light .plan {
-        background: rgba(37, 99, 235, 0.12);
-        color: #1d4ed8;
+        background: rgba(0, 0, 0, 0.06);
+        border-color: rgba(0, 0, 0, 0.08);
+        color: #3f3f46;
       }
       .grp {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
         font-size: 11px;
         font-weight: 500;
-        opacity: 0.9;
+        opacity: 0.86;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
+        transition: opacity 0.14s ease;
+      }
+      .chev {
+        width: 11px;
+        height: 11px;
+        opacity: 0.55;
+        flex-shrink: 0;
+        transition: transform 0.18s ease;
+      }
+      .chev.open {
+        transform: rotate(180deg);
       }
       .refresh {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        padding: 0;
         border: 0;
+        border-radius: 5px;
         background: transparent;
         color: inherit;
-        opacity: 0.6;
+        opacity: 0.52;
         cursor: pointer;
-        padding: 1px 4px;
-        border-radius: 4px;
-        font-size: 12px;
-        line-height: 1;
+        flex-shrink: 0;
         transition: opacity 0.14s ease, background 0.14s ease;
       }
       .refresh:hover {
         opacity: 1;
-        background: rgba(255, 255, 255, 0.1);
+        background: rgba(255, 255, 255, 0.09);
       }
       .card.light .refresh:hover {
         background: rgba(0, 0, 0, 0.07);
       }
+      .refresh svg {
+        width: 12px;
+        height: 12px;
+      }
+      .refresh.spin svg {
+        animation: ag-q-spin 0.85s linear infinite;
+      }
       .refresh.spin {
-        display: inline-block;
-        animation: ag-q-spin 0.9s linear infinite;
-        opacity: 1;
+        opacity: 0.95;
       }
       @keyframes ag-q-spin {
         from { transform: rotate(0deg); }
         to { transform: rotate(360deg); }
       }
+      .section + .section {
+        margin-top: 8px;
+        padding-top: 7px;
+        border-top: 1px solid rgba(255, 255, 255, 0.065);
+      }
+      .card.light .section + .section {
+        border-top-color: rgba(0, 0, 0, 0.07);
+      }
       .grp-title {
         font-size: 10px;
         font-weight: 600;
-        opacity: 0.65;
-        margin: 5px 0 3px;
+        letter-spacing: 0.2px;
+        opacity: 0.62;
+        margin-bottom: 5px;
       }
-      .row {
-        display: grid;
-        grid-template-columns: 32px 1fr auto;
-        align-items: center;
+      .metric + .metric {
+        margin-top: 7px;
+      }
+      .meta-row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
         gap: 6px;
-        margin-top: 3px;
+        margin-bottom: 4px;
       }
       .lbl {
-        font-size: 10px;
-        opacity: 0.72;
+        font-size: 10.5px;
+        opacity: 0.7;
         white-space: nowrap;
       }
+      .val-wrap {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 4px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .pct {
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: -0.1px;
+      }
+      .sep {
+        opacity: 0.3;
+        font-size: 9px;
+      }
+      .cd {
+        font-size: 9.5px;
+        opacity: 0.52;
+      }
       .track {
+        width: 100%;
         height: 4px;
         border-radius: 999px;
-        background: rgba(128, 128, 128, 0.25);
+        background: rgba(255, 255, 255, 0.085);
         overflow: hidden;
+      }
+      .card.light .track {
+        background: rgba(0, 0, 0, 0.085);
       }
       .fill {
         height: 100%;
         border-radius: 999px;
-        transition: width 0.25s ease;
+        transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
       }
-      .val {
-        font-size: 10px;
-        font-variant-numeric: tabular-nums;
-        white-space: nowrap;
-        opacity: 0.88;
-      }
-      .sub {
+      .foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-top: 7px;
+        padding-top: 5px;
+        border-top: 1px solid rgba(255, 255, 255, 0.055);
         font-size: 9.5px;
-        opacity: 0.55;
-        margin-left: 3px;
+        opacity: 0.45;
+      }
+      .card.light .foot {
+        border-top-color: rgba(0, 0, 0, 0.06);
+      }
+      .foot-btn {
+        border: 0;
+        padding: 0;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+        opacity: 0.85;
+      }
+      .foot-btn:hover {
+        opacity: 1;
+        text-decoration: underline;
       }
       .empty {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 6px;
+        gap: 8px;
         cursor: pointer;
-        opacity: 0.8;
+        opacity: 0.78;
+        font-size: 11px;
       }
       .empty:hover {
         opacity: 1;
@@ -397,6 +504,11 @@ export function mountQuotaWidget(controller) {
     </style>
     <div class="card"></div>
   `;
+
+  const SVG_REFRESH =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
+  const SVG_CHEVRON =
+    '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
 
   const card = shadow.querySelector('.card');
   let snapshot = readCachedQuota();
@@ -424,11 +536,16 @@ export function mountQuotaWidget(controller) {
         ? `${label}：已消耗 ${used}% · 剩余 ${rem}%${cd ? ` · ${cd}后刷新` : ''}`
         : `${label}: ${used}% used · ${rem}% left${cd ? ` · resets in ${cd}` : ''}`
     );
-    const cdHtml = cd ? `<span class="sub">${escapeQuotaHtml(cd)}</span>` : '';
-    return `<div class="row" title="${tip}">
-      <span class="lbl">${escapeQuotaHtml(label)}</span>
-      <div class="track"><div class="fill" style="width:${rem}%;background:${quotaBarColor(rem)}"></div></div>
-      <span class="val">${rem}%${cdHtml}</span>
+    const remLabel = isZh ? `剩 ${rem}%` : `${rem}%`;
+    const cdHtml = cd ? `<span class="sep">·</span><span class="cd">${escapeQuotaHtml(cd)}</span>` : '';
+    return `<div class="metric" title="${tip}">
+      <div class="meta-row">
+        <span class="lbl">${escapeQuotaHtml(label)}</span>
+        <span class="val-wrap">
+          <span class="pct" style="color:${quotaStatusColor(rem)}">${remLabel}</span>${cdHtml}
+        </span>
+      </div>
+      <div class="track"><div class="fill" style="width:${rem}%;background:${quotaBarGradient(rem)}"></div></div>
     </div>`;
   }
 
@@ -445,10 +562,10 @@ export function mountQuotaWidget(controller) {
       lastRenderKey = key;
       const txt = syncing
         ? isZh ? '正在同步额度…' : 'Syncing quota…'
-        : isZh ? '点击同步 5h / 7天额度' : 'Sync 5h / 7d quota';
+        : isZh ? '同步 5小时 / 7天额度' : 'Sync 5h / 7d quota';
       card.innerHTML = `<div class="empty" data-act="sync">
         <span>${txt}</span>
-        <button class="refresh ${syncing ? 'spin' : ''}" type="button" data-act="sync" title="${isZh ? '同步额度' : 'Sync quota'}">↻</button>
+        <button class="refresh ${syncing ? 'spin' : ''}" type="button" data-act="sync" title="${isZh ? '同步额度' : 'Sync quota'}">${SVG_REFRESH}</button>
       </div>`;
       return;
     }
@@ -457,6 +574,7 @@ export function mountQuotaWidget(controller) {
     const targetId = manualGroupId || detected || snapshot.groups[0].id;
     const activeGroup =
       snapshot.groups.find((g) => g.id === targetId) || snapshot.groups[0];
+    const ageText = formatSyncAge(snapshot.capturedAt, now, isZh);
     const countdownSig = snapshot.groups
       .map(
         (g) =>
@@ -464,50 +582,55 @@ export function mountQuotaWidget(controller) {
           `${g.weekly?.remainingPct}:${formatQuotaCountdown(g.weekly?.resetAt, now, isZh)}`
       )
       .join(';');
-    const key = `${isZh}|${light}|${expanded}|${syncing}|${activeGroup.id}|${snapshot.plan}|${countdownSig}`;
+    const key = `${isZh}|${light}|${expanded}|${syncing}|${activeGroup.id}|${snapshot.plan}|${ageText}|${countdownSig}`;
     if (!force && key === lastRenderKey) return;
     lastRenderKey = key;
 
     const planText = shortenQuotaPlan(snapshot.plan);
-    const grpLabel = expanded
-      ? isZh ? '全部模型 ▴' : 'All Models ▴'
-      : `${isZh ? activeGroup.labelZh : activeGroup.labelEn}${snapshot.groups.length > 1 ? ' ▾' : ''}`;
+    const hasMultiple = snapshot.groups.length > 1;
+    const grpText = expanded
+      ? isZh ? '全部模型' : 'All Models'
+      : isZh ? activeGroup.labelZh : activeGroup.labelEn;
+    const chevHtml = hasMultiple
+      ? SVG_CHEVRON.replace('class="chev"', `class="chev${expanded ? ' open' : ''}"`)
+      : '';
 
     const planHtml = planText ? `<span class="plan">${escapeQuotaHtml(planText)}</span>` : '';
-    const l5 = isZh ? '5小时' : '5h';
-    const l7 = isZh ? '7天' : '7d';
+    const l5 = isZh ? '5小时限额' : '5-hour limit';
+    const l7 = isZh ? '7天限额' : 'Weekly limit';
 
     let bodyHtml = '';
-    if (expanded && snapshot.groups.length > 1) {
+    if (expanded && hasMultiple) {
       bodyHtml = snapshot.groups
         .map(
           (g) =>
-            `<div class="grp-title">${escapeQuotaHtml(isZh ? g.labelZh : g.labelEn)}</div>` +
+            `<div class="section"><div class="grp-title">${escapeQuotaHtml(isZh ? g.labelZh : g.labelEn)}</div>` +
             renderMetricRow(l5, g.fiveHour, isZh, now) +
-            renderMetricRow(l7, g.weekly, isZh, now)
+            renderMetricRow(l7, g.weekly, isZh, now) +
+            '</div>'
         )
         .join('');
     } else {
-      bodyHtml =
-        renderMetricRow(l5, activeGroup.fiveHour, isZh, now) +
-        renderMetricRow(l7, activeGroup.weekly, isZh, now);
+      bodyHtml = `<div class="section">${renderMetricRow(l5, activeGroup.fiveHour, isZh, now)}${renderMetricRow(l7, activeGroup.weekly, isZh, now)}</div>`;
     }
 
     const syncTip = isZh
-      ? '一键同步最新 5 小时与 7 天额度'
+      ? '一键同步最新 5 小时与 7 天配额'
       : 'Sync latest 5h & 7d quota';
-    const toggleTip =
-      snapshot.groups.length > 1
-        ? isZh ? '点击展开/收起全部模型组' : 'Toggle all model groups'
-        : '';
+    const toggleTip = hasMultiple
+      ? isZh ? '点击展开/收起全部模型组' : 'Toggle all model groups'
+      : '';
+    const footToggle = hasMultiple
+      ? `<button class="foot-btn" type="button" data-act="toggle">${expanded ? (isZh ? '收起' : 'Less') : (isZh ? '全部模型' : 'All')}</button>`
+      : '';
 
     card.innerHTML = `<div class="hdr">
       <div class="hdr-left" data-act="toggle" title="${escapeQuotaHtml(toggleTip)}">
         ${planHtml}
-        <span class="grp">${escapeQuotaHtml(grpLabel)}</span>
+        <span class="grp">${escapeQuotaHtml(grpText)}${chevHtml}</span>
       </div>
-      <button class="refresh ${syncing ? 'spin' : ''}" type="button" data-act="sync" title="${escapeQuotaHtml(syncTip)}">↻</button>
-    </div>${bodyHtml}`;
+      <button class="refresh ${syncing ? 'spin' : ''}" type="button" data-act="sync" title="${escapeQuotaHtml(syncTip)}">${SVG_REFRESH}</button>
+    </div>${bodyHtml}<div class="foot"><span>${escapeQuotaHtml(ageText)}</span>${footToggle}</div>`;
   }
 
   function tryPassiveCapture() {
