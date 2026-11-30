@@ -11,6 +11,10 @@
 
 ## 效果预览
 
+**主界面汉化 + 左下角 5 小时 / 7 天额度看板 + 右下角悬浮胶囊**
+
+![主界面中文汉化与左下角额度看板](./assets/screenshot-home.png)
+
 | 设置面板（常规 / 权限 / 输入框） | 自定义配置与插件市场 |
 | :---: | :---: |
 | ![设置面板中文界面](./assets/screenshot-settings.png) | ![插件市场中文界面](./assets/screenshot-marketplace.jpg) |
