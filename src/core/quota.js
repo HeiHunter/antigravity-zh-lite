@@ -691,10 +691,10 @@ export function mountQuotaWidget(controller) {
     </div>${bodyHtml}<div class="foot"><span>${escapeQuotaHtml(ageText)}</span>${footToggle}</div>`;
   }
 
-  function tryPassiveCapture() {
-    const modelsRoot = findModelsQuotaRoot();
+  function tryPassiveCapture(explicitRoot = null) {
+    const modelsRoot = explicitRoot || findModelsQuotaRoot();
     if (!modelsRoot) return false;
-    const rawText = modelsRoot.innerText || '';
+    const rawText = modelsRoot.innerText || modelsRoot.textContent || '';
     if (!rawText) return false;
     const lines = rawText
       .split('\n')
@@ -704,7 +704,7 @@ export function mountQuotaWidget(controller) {
     if (!parsed) return false;
     snapshot = parsed;
     saveCachedQuota(snapshot);
-    render();
+    render(true);
     return true;
   }
 
@@ -777,8 +777,13 @@ export function mountQuotaWidget(controller) {
     try {
       settingsBtn.click();
 
+      const dialog = await waitFor(() =>
+        document.querySelector('.settings-modal-contain, .settings-modal-backdrop [role="dialog"]')
+      );
+      const scope = dialog || document;
+
       const modelsTab = await waitFor(() =>
-        Array.from(document.querySelectorAll('button, [role="tab"], a')).find((b) =>
+        Array.from(scope.querySelectorAll('button, [role="tab"], a')).find((b) =>
           /^(模型|Models|模型与用量|Models & Usage)$/.test((b.textContent || '').trim())
         )
       );
@@ -787,7 +792,7 @@ export function mountQuotaWidget(controller) {
       }
 
       const refreshBtn = await waitFor(() =>
-        Array.from(document.querySelectorAll('button')).find((b) => {
+        Array.from(scope.querySelectorAll('button')).find((b) => {
           const hint = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '');
           const rc = b.getBoundingClientRect();
           return /Refresh quota|刷新配额/.test(hint) && rc.width > 0 && rc.height > 0;
@@ -795,41 +800,57 @@ export function mountQuotaWidget(controller) {
       );
 
       if (refreshBtn) {
-        const prevSig = snapshot ? JSON.stringify(snapshot.groups.map((g) => [g.fiveHour?.remainingPct, g.weekly?.remainingPct])) : '';
+        const prevSig = snapshot
+          ? JSON.stringify(
+              snapshot.groups.map((g) => [g.fiveHour?.remainingPct, g.weekly?.remainingPct])
+            )
+          : '';
         refreshBtn.click();
-        // Wait briefly for refreshed values to settle (up to ~1.4s max, exits immediately if numbers changed)
-        await wait(320);
-        const deadline = Date.now() + 1200;
+        const refreshClickedAt = Date.now();
+        await wait(350);
+        const deadline = Date.now() + 2000;
         while (Date.now() < deadline && !destroyed) {
-          if (tryPassiveCapture()) {
+          if (tryPassiveCapture(dialog)) {
             captured = true;
-            const nextSig = snapshot ? JSON.stringify(snapshot.groups.map((g) => [g.fiveHour?.remainingPct, g.weekly?.remainingPct])) : '';
+            const nextSig = snapshot
+              ? JSON.stringify(
+                  snapshot.groups.map((g) => [g.fiveHour?.remainingPct, g.weekly?.remainingPct])
+                )
+              : '';
             if (nextSig !== prevSig && prevSig) break;
-            if (!refreshBtn.disabled && Date.now() > deadline - 550) break;
+            if (!refreshBtn.disabled && Date.now() - refreshClickedAt >= 750) break;
           }
-          await wait(90);
+          await wait(80);
         }
       } else {
-        await wait(250);
-        captured = tryPassiveCapture();
+        await wait(300);
+        captured = tryPassiveCapture(dialog);
       }
 
-      // Immediately close Settings modal right after capturing
-      const closeBtn = Array.from(document.querySelectorAll('button')).find((b) => {
-        const hint = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '');
-        const rc = b.getBoundingClientRect();
-        return (
-          (/close|关闭/i.test(hint) ||
-            (rc.top < 100 && rc.right > window.innerWidth - 100 && b.querySelector('svg'))) &&
-          rc.width > 0
-        );
-      });
-      if (closeBtn) {
-        closeBtn.click();
-      } else {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      // Immediately close Settings modal (scoped strictly inside the Settings dialog!)
+      const closeInDialog = dialog
+        ? Array.from(dialog.querySelectorAll('button')).find((b) => {
+            const hint =
+              (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '');
+            const rc = b.getBoundingClientRect();
+            const drc = dialog.getBoundingClientRect();
+            return (
+              (/close|关闭/i.test(hint) ||
+                (rc.top < drc.top + 80 && rc.right > drc.right - 80 && b.querySelector('svg'))) &&
+              rc.width > 0
+            );
+          })
+        : null;
+      if (closeInDialog) {
+        closeInDialog.click();
       }
       await wait(60);
+      if (document.querySelector('.settings-modal-backdrop')) {
+        const escTarget = dialog || document;
+        escTarget.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await wait(80);
+      }
 
       lastSyncAt = Date.now();
       if (!isAuto && captured && controller && typeof controller.__showToast === 'function') {
