@@ -10,12 +10,15 @@ import { createDynamicQueue } from '../src/core/dynamic.js';
 import { createDomTranslator } from '../src/core/walker.js';
 import { createCollector } from '../src/core/collector.js';
 import {
+  computeQuotaFooterPaddingTop,
   detectQuotaGroupFromModel,
   formatQuotaCountdown,
   formatQuotaMetricTooltip,
+  isQuotaRefreshButtonLoading,
   mergeQuotaSnapshots,
   parseQuotaDurationMs,
   parseQuotaSnapshotFromLines,
+  selectQuotaSettingsTab,
   shortenQuotaPlan,
   shouldTriggerAutoQuotaSync,
 } from '../src/core/quota.js';
@@ -374,6 +377,21 @@ test('uploader: saves and incrementally merges collected entries into dicts/_col
       },
     });
     assert.equal(resLocalWithWebhook.remoteStatus, 'local-only');
+
+    // Regression: github-gist without githubToken reports explicit remote-failed instead of silent local-only
+    const resMissingToken = await handleCollectedUpload({
+      rootDir: tmpRoot,
+      payload: { exact: { 'Fourth Label': '' } },
+      config: {
+        upload: {
+          mode: 'github-gist',
+          mergeLocal: true,
+          githubToken: '',
+        },
+      },
+    });
+    assert.equal(resMissingToken.remoteStatus, 'remote-failed');
+    assert.match(resMissingToken.remoteError, /githubToken/);
     assert.equal(formatUploadModeLabel({ mode: 'local', webhookUrl: 'https://example.com' }), 'local');
     assert.equal(
       formatUploadModeLabel({ mode: 'webhook', webhookUrl: 'https://example.com' }),
@@ -1323,9 +1341,67 @@ test('quota parser: extracts plan, 5h/7d remaining percentages, countdowns in ZH
   assert.equal(mergedChanged.groups[0].fiveHour.remainingPct, 91);
   assert.equal(mergedChanged.groups[0].fiveHour.resetAt, changedLater.groups[0].fiveHour.resetAt);
 
-  // Silent mask must NOT contain broad .agy-dialog[role="dialog"] selector
+  // Sidebar footer space reservation keeps scrollable conversation list clear of quota card
+  assert.equal(computeQuotaFooterPaddingTop(108, 862, 8), 124);
+  assert.equal(computeQuotaFooterPaddingTop(220, 400, 8), 192);
+  assert.equal(computeQuotaFooterPaddingTop(0, 862, 8), 0);
+
+  // Settings tab selection prioritizes dedicated Usage tab (Antigravity >= 2.43.0) over Models, with legacy fallback
+  assert.equal(
+    selectQuotaSettingsTab([{ textContent: '常规' }, { textContent: '模型' }, { textContent: '用量' }]).textContent,
+    '用量'
+  );
+  assert.equal(
+    selectQuotaSettingsTab([{ textContent: 'General' }, { textContent: 'Models' }, { textContent: 'Usage' }]).textContent,
+    'Usage'
+  );
+  assert.equal(
+    selectQuotaSettingsTab([{ textContent: '常规' }, { textContent: '模型与用量' }]).textContent,
+    '模型与用量'
+  );
+  assert.equal(
+    selectQuotaSettingsTab([{ textContent: 'General' }, { textContent: 'Models' }]).textContent,
+    'Models'
+  );
+
+  // Refresh button loading state detection (disabled / animate-spin / aria-busy)
+  assert.equal(isQuotaRefreshButtonLoading({ disabled: true }), true);
+  assert.equal(
+    isQuotaRefreshButtonLoading({ disabled: false, querySelector: (s) => (s === '.animate-spin' ? {} : null) }),
+    true
+  );
+  assert.equal(
+    isQuotaRefreshButtonLoading({ disabled: false, getAttribute: (k) => (k === 'aria-busy' ? 'true' : null) }),
+    true
+  );
+  assert.equal(
+    isQuotaRefreshButtonLoading({ disabled: false, getAttribute: () => null, querySelector: () => null }),
+    false
+  );
+
+  // 0% exhausted 5-hour quota still parses 5h countdown without polluting weekly countdown
+  const exhaustedSnap = parseQuotaSnapshotFromLines(
+    [
+      'Your plan: Google AI Pro',
+      'Gemini Models',
+      'Weekly Limit Remaining',
+      'You have hit your 5-hour limit, so the weekly limit does not currently apply. Your 5-hour limit will refresh in 4 hours, 29 minutes.',
+      '60%',
+      'Five Hour Limit Remaining',
+      'You have hit your 5-hour limit, it will refresh in 4 hours, 29 minutes. If on a supported paid plan, you can use AI credits in the interim.',
+      '0%',
+    ],
+    baseNow
+  );
+  assert.equal(exhaustedSnap.groups[0].fiveHour.remainingPct, 0);
+  assert.equal(exhaustedSnap.groups[0].fiveHour.resetRaw, '4 hours, 29 minutes');
+  assert.equal(exhaustedSnap.groups[0].weekly.remainingPct, 60);
+  assert.equal(exhaustedSnap.groups[0].weekly.resetAt, null);
+
+  // Silent mask must NOT contain broad .agy-dialog[role="dialog"] selector or .settings-modal-contain typo
   const quotaSrc = fs.readFileSync(new URL('../src/core/quota.js', import.meta.url), 'utf8');
   assert.ok(!quotaSrc.includes('.agy-dialog[role="dialog"]'));
+  assert.ok(!/\.settings-modal-contain(?![a-z-])/.test(quotaSrc));
   assert.equal(detectQuotaGroupFromModel('Gemini 4 Neon 高'), 'gemini');
   assert.equal(detectQuotaGroupFromModel('Claude Opus 5.5'), 'claude_gpt');
   assert.equal(parseQuotaSnapshotFromLines(['unrelated text']), null);

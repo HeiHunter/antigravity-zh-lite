@@ -403,6 +403,60 @@
       "regex": "^Add\\s+([A-Z0-9][\\w.-]+)$",
       "flags": "",
       "replace": "添加 $1"
+    },
+    {
+      "hint": "third-party quota",
+      "regex": "^Third-party quota reached\\. Please switch to Gemini models or upgrade your subscription to increase your limits\\. Resets in (.+)\\.$",
+      "flags": "",
+      "replace": "第三方模型配额已用尽。请切换至 Gemini 模型，或升级订阅套餐以提升限额。将在 $1 后重置。"
+    },
+    {
+      "hint": "baseline quota",
+      "regex": "^Your plan's baseline quota will refresh on (.+?)\\. To continue using this model now, enable AI Credit overages\\.$",
+      "flags": "",
+      "replace": "你当前套餐的基础配额将于 $1 刷新。如需立即继续使用此模型，请启用 AI 超额额度。"
+    },
+    {
+      "hint": "5-hour limit",
+      "regex": "^You have hit your 5-hour limit, it will refresh in (.+?)\\. If on a supported paid plan, you can use AI credits in the interim\\.$",
+      "flags": "",
+      "replace": "你已达到 5 小时配额上限，将在 $1 后刷新。如果你使用的是受支持的付费套餐，可在此期间使用 AI 额度。"
+    },
+    {
+      "hint": "5-hour limit",
+      "regex": "^You have hit your 5-hour limit, so the weekly limit does not currently apply\\. Your 5-hour limit will refresh in (.+?)\\.$",
+      "flags": "",
+      "replace": "你已达到 5 小时配额上限，当前不适用每周配额限制。你的 5 小时配额将在 $1 后刷新。"
+    },
+    {
+      "hint": "refused to connect",
+      "regex": "^(.+?)\\s+refused to connect\\.$",
+      "flags": "",
+      "replace": "$1 拒绝了连接请求。"
+    },
+    {
+      "hint": "conversation:",
+      "regex": "^Conversation:\\s*(.+)$",
+      "flags": "",
+      "replace": "对话：$1"
+    },
+    {
+      "hint": "close ",
+      "regex": "^Close\\s+([\\w.-]+:\\d+)$",
+      "flags": "",
+      "replace": "关闭 $1"
+    },
+    {
+      "hint": "running",
+      "regex": "^(\\d+)\\s+tasks?\\s+running$",
+      "flags": "i",
+      "replace": "正在运行 $1 个任务"
+    },
+    {
+      "hint": "updated ",
+      "regex": "^Updated\\s+(\\d{1,2}:\\d{2}(?:\\s*[AP]M)?)$",
+      "flags": "i",
+      "replace": "更新于 $1"
     }
   ]
 }

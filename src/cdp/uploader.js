@@ -236,6 +236,15 @@ export async function handleCollectedUpload({ rootDir, payload, meta = {}, confi
       const data = await res.json();
       result.remoteStatus = 'uploaded';
       result.remoteUrl = data.html_url || null;
+    } else if (mode === 'webhook') {
+      result.remoteStatus = 'remote-failed';
+      result.remoteError = '未配置 upload.webhookUrl';
+    } else if (mode === 'github-issue') {
+      result.remoteStatus = 'remote-failed';
+      result.remoteError = '未配置 upload.githubRepo 或 upload.githubToken';
+    } else if (mode === 'github-gist') {
+      result.remoteStatus = 'remote-failed';
+      result.remoteError = '未配置 upload.githubToken（需勾选 gist 权限）';
     }
   } catch (err) {
     result.remoteStatus = 'remote-failed';

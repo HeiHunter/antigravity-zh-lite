@@ -61,7 +61,7 @@ function triggerFallbackDownload(jsonStr) {
   }
 }
 
-const ENGINE_VERSION = '1.2.0';
+const ENGINE_VERSION = '1.2.1';
 const UNINSTALLED_SESSION_KEY = '__ag_zh_uninstalled__';
 
 export function bootAntigravityZh(globalObj, initialDict) {

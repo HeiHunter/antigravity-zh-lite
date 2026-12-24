@@ -723,7 +723,7 @@ export async function runLauncher(options) {
               config: latestConfig,
             });
             console.log(
-              `[ag-zh] 自动接收采集词条：新增 ${res.incomingCount} 条（累计 ${res.totalCount} 条 -> dicts/_collected.json，远端状态: ${res.remoteStatus}）`
+              `[ag-zh] 自动接收采集词条：新增 ${res.incomingCount} 条（累计 ${res.totalCount} 条 -> dicts/_collected.json，远端状态: ${res.remoteStatus}${res.remoteUrl ? ` -> ${res.remoteUrl}` : ''}）`
             );
             if (client.isOpen()) {
               await evaluateOnClient(

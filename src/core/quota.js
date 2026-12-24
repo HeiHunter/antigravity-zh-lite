@@ -3,6 +3,7 @@ const QUOTA_HOST_ID = 'ag-zh-quota-host';
 const QUOTA_SILENT_STYLE_ID = 'ag-zh-silent-quota-sync';
 const QUOTA_AUTO_SYNC_COOLDOWN_MS = 30000;
 const QUOTA_USER_IDLE_GUARD_MS = 2500;
+const QUOTA_REFRESH_TIMEOUT_MS = 8000;
 
 /**
  * Pure guard deciding whether an automatic post-reply silent quota sync is safe to run.
@@ -107,14 +108,16 @@ export function parseQuotaSnapshotFromLines(lines, now = Date.now()) {
 
     if (!currentMetric) continue;
 
-    const resetMatch =
-      /(?:将在\s*(.+?)\s*后完全刷新|fully refresh in\s*(.+?)\.?$)/i.exec(line);
-    if (resetMatch) {
-      const rawDur = (resetMatch[1] || resetMatch[2] || '').trim();
-      const ms = parseQuotaDurationMs(rawDur);
-      currentMetric.resetRaw = rawDur;
-      currentMetric.resetAt = ms ? now + ms : null;
-      continue;
+    if (!/weekly limit does not currently apply|不适用每周配额/i.test(line)) {
+      const resetMatch =
+        /(?:将在\s*(.+?)\s*后(?:完全)?刷新|(?:fully\s+)?refresh in\s*([^.。]+))/i.exec(line);
+      if (resetMatch) {
+        const rawDur = (resetMatch[1] || resetMatch[2] || '').trim();
+        const ms = parseQuotaDurationMs(rawDur);
+        currentMetric.resetRaw = rawDur;
+        currentMetric.resetAt = ms ? now + ms : null;
+        continue;
+      }
     }
 
     const pctMatch = /^(\d{1,3})%$/.exec(line);
@@ -305,6 +308,70 @@ function isLightBackground() {
   }
 }
 
+export function computeQuotaFooterPaddingTop(cardHeight, sidebarHeight = 0, gap = 8) {
+  const h = Math.ceil(Number(cardHeight) || 0);
+  if (h <= 0) return 0;
+  const desired = h + gap * 2;
+  if (typeof sidebarHeight === 'number' && sidebarHeight > 0) {
+    const maxReserve = Math.max(0, Math.floor(sidebarHeight * 0.48));
+    if (maxReserve > 0) return Math.min(desired, maxReserve);
+  }
+  return desired;
+}
+
+function isOpaqueCssColor(color) {
+  if (!color || color === 'transparent') return false;
+  const m = /rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([\d.]+)\s*\)/i.exec(color);
+  if (m && Number(m[1]) < 0.9) return false;
+  return true;
+}
+
+function findSidebarFooterLayout(settingsBtn) {
+  if (!settingsBtn || !settingsBtn.parentElement) return null;
+  const footer = settingsBtn.parentElement;
+  const sidebar = footer.parentElement;
+  if (!sidebar || typeof getComputedStyle !== 'function') return null;
+
+  const sidebarStyle = getComputedStyle(sidebar);
+  const isFlexCol =
+    sidebarStyle.display &&
+    sidebarStyle.display.includes('flex') &&
+    sidebarStyle.flexDirection === 'column';
+  if (!isFlexCol) return null;
+
+  // Confirm sidebar contains a scrollable/flexible list sibling above the footer
+  let hasScrollableSibling = false;
+  for (let i = 0; i < sidebar.children.length; i++) {
+    const ch = sidebar.children[i];
+    if (ch === footer) continue;
+    const cs = getComputedStyle(ch);
+    if (
+      cs.overflowY === 'auto' ||
+      cs.overflowY === 'scroll' ||
+      cs.overflowY === 'overlay' ||
+      Number(cs.flexGrow) > 0
+    ) {
+      hasScrollableSibling = true;
+      break;
+    }
+  }
+  if (!hasScrollableSibling) return null;
+
+  // Walk up slightly if needed to find the opaque sidebar background color
+  let bgColor = '';
+  let node = sidebar;
+  for (let i = 0; i < 4 && node; i++) {
+    const c = getComputedStyle(node).backgroundColor || '';
+    if (isOpaqueCssColor(c)) {
+      bgColor = c;
+      break;
+    }
+    node = node.parentElement;
+  }
+
+  return { footer, sidebar, bgColor };
+}
+
 function findSidebarSettingsButton() {
   if (typeof document === 'undefined') return null;
   const btns = document.querySelectorAll('button');
@@ -355,6 +422,34 @@ function hasAnyOpenModal() {
   return rc.width > 0 && rc.height > 0;
 }
 
+export function isQuotaRefreshButtonLoading(btn) {
+  if (!btn) return false;
+  if (btn.disabled) return true;
+  if (typeof btn.getAttribute === 'function' && btn.getAttribute('aria-busy') === 'true') {
+    return true;
+  }
+  if (typeof btn.querySelector === 'function' && btn.querySelector('.animate-spin')) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Pick the Settings navigation tab that hosts Model Quota / Usage.
+ * Antigravity >= 2.43.0 split "Models & Usage" into separate "Models" and "Usage" tabs,
+ * so dedicated Usage/Quota tabs must take priority over legacy "Models".
+ */
+export function selectQuotaSettingsTab(candidates) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  const getText = (item) =>
+    String(typeof item === 'string' ? item : (item && (item.text ?? item.textContent)) || '').trim();
+  const preferred = candidates.find((item) =>
+    /^(用量|Usage|配额|Quota|用量与配额|Usage & Quota|模型与用量|Models & Usage)$/i.test(getText(item))
+  );
+  if (preferred) return preferred;
+  return candidates.find((item) => /^(模型|Models)$/i.test(getText(item))) || null;
+}
+
 function setSilentSettingsMask(active) {
   if (typeof document === 'undefined') return;
   const existing = document.getElementById(QUOTA_SILENT_STYLE_ID);
@@ -366,7 +461,7 @@ function setSilentSettingsMask(active) {
   const style = document.createElement('style');
   style.id = QUOTA_SILENT_STYLE_ID;
   style.textContent =
-    '.settings-modal-backdrop, .settings-modal-contain {' +
+    '.settings-modal-backdrop, .settings-modal-container {' +
     'opacity: 0 !important; pointer-events: none !important; transition: none !important; animation: none !important;' +
     '}';
   (document.head || document.documentElement).appendChild(style);
@@ -411,26 +506,30 @@ export function mountQuotaWidget(controller) {
         width: 100%;
         padding: 9px 11px 8px;
         border-radius: 10px;
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        background: rgba(255, 255, 255, 0.032);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.085);
+        background: #1a1b20;
+        background: color-mix(in srgb, var(--ag-q-base, #121216) 95%, #ffffff 5%);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
         color: #e4e4e7;
         font: 400 11px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
         user-select: none;
         transition: background 0.16s ease, border-color 0.16s ease;
       }
       .card:hover {
-        background: rgba(255, 255, 255, 0.052);
+        background: #212228;
+        background: color-mix(in srgb, var(--ag-q-base, #121216) 92%, #ffffff 8%);
         border-color: rgba(255, 255, 255, 0.13);
       }
       .card.light {
         border-color: rgba(0, 0, 0, 0.085);
-        background: rgba(0, 0, 0, 0.028);
+        background: #f4f4f6;
+        background: color-mix(in srgb, var(--ag-q-base, #ffffff) 96%, #000000 4%);
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
         color: #27272a;
       }
       .card.light:hover {
-        background: rgba(0, 0, 0, 0.048);
+        background: #ececef;
+        background: color-mix(in srgb, var(--ag-q-base, #ffffff) 93%, #000000 7%);
         border-color: rgba(0, 0, 0, 0.14);
       }
       .hdr {
@@ -783,6 +882,58 @@ export function mountQuotaWidget(controller) {
     return true;
   }
 
+  let reservedFooter = null;
+  let reservedFooterOrigPaddingTop = '';
+  let observedSidebar = null;
+  let resizeObserver = null;
+
+  function clearReservedFooterSpace() {
+    if (!reservedFooter) return;
+    try {
+      if (reservedFooter.isConnected) {
+        reservedFooter.style.paddingTop = reservedFooterOrigPaddingTop;
+      }
+    } catch {
+      // ignore detached element errors
+    }
+    reservedFooter = null;
+    reservedFooterOrigPaddingTop = '';
+  }
+
+  function syncReservedFooterSpace(layout, cardHeight) {
+    if (!layout || !layout.footer) {
+      clearReservedFooterSpace();
+      return;
+    }
+    if (reservedFooter && reservedFooter !== layout.footer) {
+      clearReservedFooterSpace();
+    }
+    if (!reservedFooter) {
+      reservedFooter = layout.footer;
+      reservedFooterOrigPaddingTop = layout.footer.style.paddingTop || '';
+    }
+    const sidebarHeight = layout.sidebar ? layout.sidebar.getBoundingClientRect().height : 0;
+    const padTop = computeQuotaFooterPaddingTop(cardHeight, sidebarHeight, 8);
+    const nextValue = padTop > 0 ? `${padTop}px` : reservedFooterOrigPaddingTop;
+    if (layout.footer.style.paddingTop !== nextValue) {
+      layout.footer.style.paddingTop = nextValue;
+    }
+    if (layout.bgColor) {
+      host.style.setProperty('--ag-q-base', layout.bgColor);
+    }
+    if (resizeObserver && layout.sidebar && observedSidebar !== layout.sidebar) {
+      if (observedSidebar) {
+        try {
+          resizeObserver.unobserve(observedSidebar);
+        } catch {}
+      }
+      observedSidebar = layout.sidebar;
+      try {
+        resizeObserver.observe(observedSidebar);
+      } catch {}
+    }
+  }
+
   function reposition() {
     if (destroyed) return;
     // During our own silent sync, keep the bottom-left card visible with spinning indicator
@@ -796,14 +947,19 @@ export function mountQuotaWidget(controller) {
     const settingsBtn = findSidebarSettingsButton();
     if (!settingsBtn) {
       host.style.display = 'none';
+      clearReservedFooterSpace();
       return;
     }
     const rc = settingsBtn.getBoundingClientRect();
-    const bottomOffset = Math.max(52, Math.round(window.innerHeight - rc.top + 16));
+    const bottomOffset = Math.max(44, Math.round(window.innerHeight - rc.top + 8));
     host.style.left = `${Math.round(rc.left)}px`;
     host.style.width = `${Math.round(rc.width)}px`;
     host.style.bottom = `${bottomOffset}px`;
     host.style.display = 'block';
+
+    const cardHeight = host.getBoundingClientRect().height;
+    const layout = findSidebarFooterLayout(settingsBtn);
+    syncReservedFooterSpace(layout, cardHeight);
   }
 
   let lastSyncAt = 0;
@@ -859,7 +1015,7 @@ export function mountQuotaWidget(controller) {
       if (openedDialog && !openedDialog.isConnected) return;
       const dialogEl =
         openedDialog ||
-        document.querySelector('.settings-modal-contain, .settings-modal-backdrop [role="dialog"]');
+        document.querySelector('.settings-modal-container, .settings-modal-backdrop [role="dialog"]');
       if (!dialogEl) return;
       const closeInDialog = Array.from(dialogEl.querySelectorAll('button')).find((b) => {
         const hint =
@@ -889,7 +1045,7 @@ export function mountQuotaWidget(controller) {
       openedByThisSync = true;
 
       const dialog = await waitFor(() =>
-        document.querySelector('.settings-modal-contain, .settings-modal-backdrop [role="dialog"]')
+        document.querySelector('.settings-modal-container, .settings-modal-backdrop [role="dialog"]')
       );
       openedDialog = dialog;
       if (destroyed) {
@@ -898,44 +1054,51 @@ export function mountQuotaWidget(controller) {
       }
       const scope = dialog || document;
 
-      const modelsTab = await waitFor(() =>
-        Array.from(scope.querySelectorAll('button, [role="tab"], a')).find((b) =>
-          /^(模型|Models|模型与用量|Models & Usage)$/.test((b.textContent || '').trim())
-        )
+      const quotaTab = await waitFor(() =>
+        selectQuotaSettingsTab(Array.from(scope.querySelectorAll('button, [role="tab"], a')))
       );
       if (destroyed) {
         await closeOwnedDialog();
         return false;
       }
-      if (modelsTab) {
-        modelsTab.click();
+      if (quotaTab) {
+        quotaTab.click();
       }
 
-      const refreshBtn = await waitFor(() =>
+      const findVisibleRefreshBtn = () =>
         Array.from(scope.querySelectorAll('button')).find((b) => {
           const hint = (b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '');
           const rc = b.getBoundingClientRect();
-          return /Refresh quota|刷新配额/.test(hint) && rc.width > 0 && rc.height > 0;
-        })
-      );
+          return /Refresh quota|刷新配额/i.test(hint) && rc.width > 0 && rc.height > 0;
+        });
+
+      const refreshBtn = await waitFor(findVisibleRefreshBtn);
       if (destroyed) {
         await closeOwnedDialog();
         return false;
       }
 
       if (refreshBtn) {
+        // Opportunistically absorb any fresher already-rendered numbers before triggering refresh
+        tryPassiveCapture(dialog, { forceTimestamp: false });
         const prevSig = getQuotaContentSignature(snapshot);
         refreshBtn.click();
         refreshed = true;
         const refreshClickedAt = Date.now();
-        await wait(350);
-        const deadline = Date.now() + 2000;
-        while (Date.now() < deadline && !destroyed) {
+        let sawLoading = false;
+        await wait(120);
+        const deadline = refreshClickedAt + QUOTA_REFRESH_TIMEOUT_MS;
+        while (Date.now() < deadline && !destroyed && (!dialog || dialog.isConnected)) {
+          if (isQuotaRefreshButtonLoading(refreshBtn)) {
+            sawLoading = true;
+            await wait(80);
+            continue;
+          }
           if (tryPassiveCapture(dialog, { forceTimestamp: true })) {
             captured = true;
             const nextSig = getQuotaContentSignature(snapshot);
-            if (nextSig !== prevSig && prevSig) break;
-            if (!refreshBtn.disabled && Date.now() - refreshClickedAt >= 750) break;
+            if (sawLoading || (nextSig !== prevSig && prevSig)) break;
+            if (Date.now() - refreshClickedAt >= 750) break;
           }
           await wait(80);
         }
@@ -955,9 +1118,17 @@ export function mountQuotaWidget(controller) {
       await closeOwnedDialog();
       if (destroyed) return false;
 
-      lastSyncAt = Date.now();
-      if (!isAuto && refreshed && captured && controller && typeof controller.__showToast === 'function') {
-        controller.__showToast(isZhMode() ? '已同步当前限额' : 'Quota synced');
+      if (captured) {
+        lastSyncAt = Date.now();
+      }
+      if (!isAuto && controller && typeof controller.__showToast === 'function') {
+        if (refreshed && captured) {
+          controller.__showToast(isZhMode() ? '已同步当前限额' : 'Quota synced');
+        } else {
+          controller.__showToast(
+            isZhMode() ? '限额同步超时，请稍后重试' : 'Quota sync timed out, try again'
+          );
+        }
       }
       return refreshed && captured;
     } finally {
@@ -1001,9 +1172,21 @@ export function mountQuotaWidget(controller) {
         expanded = !expanded;
         if (!expanded) manualGroupId = null;
         render(true);
+        reposition();
       }
     }
   });
+
+  if (typeof ResizeObserver === 'function') {
+    resizeObserver = new ResizeObserver(() => {
+      reposition();
+    });
+    try {
+      resizeObserver.observe(card);
+    } catch {
+      // ignore ResizeObserver errors
+    }
+  }
 
   const onResize = () => reposition();
   const onUserKey = () => {
@@ -1023,13 +1206,13 @@ export function mountQuotaWidget(controller) {
   }, 1000);
 
   document.documentElement.appendChild(host);
-  reposition();
   render();
+  reposition();
 
   return {
     update() {
-      reposition();
       render(true);
+      reposition();
     },
     syncNow,
     getSnapshot: () => snapshot,
@@ -1039,6 +1222,12 @@ export function mountQuotaWidget(controller) {
       clearInterval(layoutTimer);
       window.removeEventListener('resize', onResize);
       document.removeEventListener('keydown', onUserKey, true);
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+      }
+      observedSidebar = null;
+      clearReservedFooterSpace();
       if (!syncing) {
         setSilentSettingsMask(false);
       } else {
